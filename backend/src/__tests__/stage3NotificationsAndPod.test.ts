@@ -276,6 +276,22 @@ describe('Stage 3: Modular Notifications & Proof of Delivery (POD)', () => {
       .send({ fileName: 'real.png', mimeType: 'image/png', contentBase64: validPngBase64 });
     expect(realPng.status).toBe(201);
 
+    // 1c. 2 MB body to normal route returns 413, while >1 MB valid proof upload works
+    const twoMbRes = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'a@b.com', password: 'x'.repeat(2 * 1024 * 1024) });
+    expect(twoMbRes.status).toBe(413);
+
+    const largePngBase64 = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(1_200_000, 0x41),
+    ]).toString('base64');
+    const largeProofRes = await request(app)
+      .post(`/api/v1/delivery/${parcel.id}/proof`)
+      .set('Authorization', `Bearer ${assignedDriverToken}`)
+      .send({ fileName: 'large.png', mimeType: 'image/png', contentBase64: largePngBase64 });
+    expect(largeProofRes.status).toBe(201);
+
     // 2. Unassigned driver upload -> 403
     const unauthDriver = await request(app)
       .post(`/api/v1/delivery/${parcel.id}/proof`)

@@ -36,6 +36,14 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     return;
   }
 
+  if (err && typeof err === 'object' && ((err as { type?: string }).type === 'entity.too.large' || (err as { status?: number }).status === 413)) {
+    res.status(413).json({
+      error: 'Request payload too large',
+      code: 'PAYLOAD_TOO_LARGE',
+    });
+    return;
+  }
+
   logger.error('Unhandled API error', {
     path: req.path,
     method: req.method,

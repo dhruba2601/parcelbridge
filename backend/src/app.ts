@@ -37,14 +37,20 @@ export function createApp() {
     })
   );
 
-  app.use(
-    express.json({
-      limit: '8mb',
-      verify: (req, _res, buf) => {
-        (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
-      },
-    })
-  );
+  const proofJsonParser = express.json({ limit: '8mb' });
+  const defaultJsonParser = express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => {
+      (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+    },
+  });
+
+  app.use((req, res, next) => {
+    if (req.method === 'POST' && /^\/api\/v1\/delivery\/[^/]+\/proof$/.test(req.path)) {
+      return proofJsonParser(req, res, next);
+    }
+    return defaultJsonParser(req, res, next);
+  });
   if (env.nodeEnv !== 'test') {
     app.use(morgan('combined'));
   }
