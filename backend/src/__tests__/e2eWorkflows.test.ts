@@ -30,7 +30,7 @@ describe('PARCELBRIDGE Complete 12-Step E2E Workflows', () => {
       password: 'Password123!',
       fullName: 'E2E Resident One',
       phone: '+91-9900000011',
-      societyId,
+      societyCode: repo.memory.societies[0].code,
       flatNumber: 'A-701',
     });
     expect(reg.status).toBe(201);
@@ -140,7 +140,7 @@ describe('PARCELBRIDGE Complete 12-Step E2E Workflows', () => {
       email: 'e2e.customer2@example.com',
       password: 'Password123!',
       fullName: 'E2E Resident Two',
-      societyId,
+      societyCode: repo.memory.societies[0].code,
       flatNumber: 'B-204',
     });
     customer2Token = reg2.body.token;

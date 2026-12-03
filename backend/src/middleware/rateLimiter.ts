@@ -23,6 +23,17 @@ export const authRateLimiter = rateLimit({
   },
 });
 
+export const registerRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: env.nodeEnv === 'test' ? 50 : 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: 'Too many registration attempts, please try again later.',
+    code: 'REGISTER_RATE_LIMIT_EXCEEDED',
+  },
+});
+
 export const otpRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 15,

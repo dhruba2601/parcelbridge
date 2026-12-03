@@ -14,7 +14,7 @@ interface AuthContextValue {
     password: string;
     fullName: string;
     phone?: string;
-    societyId?: string;
+    societyCode?: string;
     flatNumber?: string;
     role?: 'customer' | 'business_partner';
   }) => Promise<UserProfile>;
@@ -92,7 +92,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     password: string;
     fullName: string;
     phone?: string;
-    societyId?: string;
+    societyCode?: string;
     flatNumber?: string;
     role?: 'customer' | 'business_partner';
   }) => {

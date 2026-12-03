@@ -1,45 +1,26 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Navbar } from '@/components/layout/Navbar';
 import { Footer } from '@/components/layout/Footer';
 import { Button, Card, Input } from '@/components/ui/Primitives';
-import { apiRequest } from '@/services/api';
 import { useAuth } from '@/hooks/useAuth';
-
-interface Society {
-  id: string;
-  name: string;
-  city: string;
-}
 
 export default function RegisterPage() {
   const { register } = useAuth();
   const router = useRouter();
-  const [societies, setSocieties] = useState<Society[]>([]);
   const [form, setForm] = useState({
     fullName: '',
     email: '',
     password: '',
     phone: '',
-    societyId: '',
+    societyCode: '',
     flatNumber: '',
   });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    apiRequest<{ societies: Society[] }>('/admin/societies/public')
-      .then((d) => {
-        setSocieties(d.societies);
-        if (d.societies.length > 0) {
-          setForm((prev) => ({ ...prev, societyId: d.societies[0].id }));
-        }
-      })
-      .catch(() => {});
-  }, []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -51,7 +32,7 @@ export default function RegisterPage() {
         email: form.email,
         password: form.password,
         phone: form.phone || undefined,
-        societyId: form.societyId || undefined,
+        societyCode: form.societyCode.trim(),
         flatNumber: form.flatNumber || undefined,
       });
       router.push('/dashboard');
@@ -106,23 +87,13 @@ export default function RegisterPage() {
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
-                Residential Society
-              </label>
-              <select
-                className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm"
-                value={form.societyId}
-                onChange={(e) => setForm({ ...form, societyId: e.target.value })}
-              >
-                <option value="">Select society...</option>
-                {societies.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.city})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <Input
+              label="Society Join Code"
+              placeholder="Enter society join code provided by your admin"
+              required
+              value={form.societyCode}
+              onChange={(e) => setForm({ ...form, societyCode: e.target.value })}
+            />
 
             {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
 

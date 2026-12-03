@@ -6,7 +6,7 @@ export const registerSchema = z.object({
   password: z.string().min(8, 'Password must be at least 8 characters').max(128),
   fullName: z.string().min(2).max(120),
   phone: z.string().min(7).max(20).optional(),
-  societyId: z.string().uuid().optional(),
+  societyCode: z.string().trim().min(2).max(30).optional(),
   flatNumber: z.string().max(30).optional(),
   role: z.enum(['customer', 'business_partner']).optional(),
 });

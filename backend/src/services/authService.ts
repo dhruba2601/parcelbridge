@@ -10,7 +10,7 @@ export async function registerUser(input: {
   password: string;
   fullName: string;
   phone?: string;
-  societyId?: string;
+  societyCode?: string;
   flatNumber?: string;
   role?: UserRole;
 }): Promise<{ token: string; user: SafeProfile }> {
@@ -23,6 +23,18 @@ export async function registerUser(input: {
   const allowedPublicRoles: UserRole[] = ['customer', 'business_partner'];
   const role: UserRole = input.role && allowedPublicRoles.includes(input.role) ? input.role : 'customer';
 
+  let resolvedSocietyId: string | null = null;
+  if (role === 'customer' || input.societyCode) {
+    if (!input.societyCode) {
+      throw new AppError(400, 'Invalid or missing society join code', 'INVALID_SOCIETY_CODE');
+    }
+    const society = await repo.findSocietyByCode(input.societyCode);
+    if (!society) {
+      throw new AppError(400, 'Invalid or missing society join code', 'INVALID_SOCIETY_CODE');
+    }
+    resolvedSocietyId = society.id;
+  }
+
   const passwordHash = await bcrypt.hash(input.password, 12);
   const profile = await repo.createProfile({
     email: input.email,
@@ -30,7 +42,7 @@ export async function registerUser(input: {
     full_name: input.fullName,
     phone: input.phone ?? null,
     role_code: role,
-    society_id: input.societyId ?? null,
+    society_id: resolvedSocietyId,
     unit_id: null,
     flat_number: input.flatNumber ?? null,
     is_active: true,

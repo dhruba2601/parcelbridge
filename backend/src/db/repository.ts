@@ -628,6 +628,21 @@ class Repository {
     return this.store.societies;
   }
 
+  async findSocietyByCode(code: string): Promise<Society | undefined> {
+    const normalized = code.trim().toUpperCase();
+    if (env.storageDriver === 'supabase') {
+      const { data, error } = await getSupabaseAdmin()
+        .from('societies')
+        .select('*')
+        .ilike('code', normalized)
+        .eq('is_active', true)
+        .maybeSingle();
+      if (error) throw new AppError(500, error.message, 'DB_ERROR');
+      return (data as Society | null) ?? undefined;
+    }
+    return this.store.societies.find((s) => s.is_active && s.code.trim().toUpperCase() === normalized);
+  }
+
   async createSociety(input: Omit<Society, 'id' | 'created_at'>): Promise<Society> {
     const record: Society = { ...input, id: uuidv4(), created_at: new Date().toISOString() };
     if (env.storageDriver === 'supabase') {

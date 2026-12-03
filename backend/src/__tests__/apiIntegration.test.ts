@@ -22,6 +22,7 @@ describe('PARCELBRIDGE API Integration, Auth & RBAC Tests', () => {
       email: 'newresident@example.com',
       password: 'SecurePassword123!',
       fullName: 'New Resident',
+      societyCode: repo.memory.societies[0].code,
       flatNumber: 'C-301',
     });
     expect(reg.status).toBe(201);

@@ -24,15 +24,38 @@ describe('Security: Role Escalation, Tenant Isolation, IDOR, Notification & Driv
     expect(badReg.status).toBe(400);
 
     const society1Id = repo.memory.societies[0].id;
+    const society1Code = repo.memory.societies[0].code;
     const society2Id = repo.memory.societies[1].id;
 
+    // Wrong society join code is rejected with generic error
+    const wrongCodeReg = await request(app).post('/api/v1/auth/register').send({
+      email: 'wrongcode@example.com',
+      password: 'Password123!',
+      fullName: 'Wrong Code User',
+      societyCode: 'INVALID-CODE-999',
+    });
+    expect(wrongCodeReg.status).toBe(400);
+    expect(wrongCodeReg.body.code).toBe('INVALID_SOCIETY_CODE');
+
+    // Raw societyId without societyCode is rejected
+    const rawIdOnlyReg = await request(app).post('/api/v1/auth/register').send({
+      email: 'rawid@example.com',
+      password: 'Password123!',
+      fullName: 'Raw ID User',
+      societyId: society2Id,
+    });
+    expect(rawIdOnlyReg.status).toBe(400);
+
+    // Valid societyCode works and raw societyId is ignored
     const goodReg = await request(app).post('/api/v1/auth/register').send({
       email: 'user@example.com',
       password: 'Password123!',
       fullName: 'Normal User',
-      societyId: society1Id,
+      societyCode: society1Code,
+      societyId: society2Id,
     });
     expect(goodReg.status).toBe(201);
+    expect(goodReg.body.user.society_id).toBe(society1Id);
     const token = goodReg.body.token;
     const originalId = goodReg.body.user.id;
 
@@ -86,7 +109,7 @@ describe('Security: Role Escalation, Tenant Isolation, IDOR, Notification & Driv
       email: 'custb@example.com',
       password: 'Password123!',
       fullName: 'Customer B',
-      societyId: repo.memory.societies[0].id,
+      societyCode: repo.memory.societies[0].code,
     });
     const tokenB = regB.body.token;
 
