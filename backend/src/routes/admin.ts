@@ -31,11 +31,13 @@ const createHubSchema = z.object({
   operatingHours: z.string().default('07:00 - 22:00'),
 });
 
-// Publicly readable societies list for registration dropdown
+// Publicly readable societies list (id and name only; join codes are never exposed publicly)
 adminRouter.get('/societies/public', async (_req, res, next) => {
   try {
     const societies = await repo.listSocieties();
-    res.json({ societies });
+    res.json({
+      societies: societies.map((s) => ({ id: s.id, name: s.name })),
+    });
   } catch (err) {
     next(err);
   }

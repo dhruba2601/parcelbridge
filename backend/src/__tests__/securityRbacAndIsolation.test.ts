@@ -37,6 +37,15 @@ describe('Security: Role Escalation, Tenant Isolation, IDOR, Notification & Driv
     expect(wrongCodeReg.status).toBe(400);
     expect(wrongCodeReg.body.code).toBe('INVALID_SOCIETY_CODE');
 
+    // Public societies list returns only id and name (no code field)
+    const pubSocieties = await request(app).get('/api/v1/admin/societies/public');
+    expect(pubSocieties.status).toBe(200);
+    expect(pubSocieties.body.societies.length).toBeGreaterThan(0);
+    for (const s of pubSocieties.body.societies) {
+      expect(Object.keys(s).sort()).toEqual(['id', 'name']);
+      expect(s.code).toBeUndefined();
+    }
+
     // Raw societyId without societyCode is rejected
     const rawIdOnlyReg = await request(app).post('/api/v1/auth/register').send({
       email: 'rawid@example.com',
