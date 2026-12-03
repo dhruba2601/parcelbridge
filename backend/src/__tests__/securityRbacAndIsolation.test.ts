@@ -1,9 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 import request from 'supertest';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { v4 as uuidv4 } from 'uuid';
 import { createApp } from '../app';
+import { env } from '../config/env';
+import * as supabaseConfig from '../config/supabase';
 import { repo } from '../db/repository';
 import { signAuthToken } from '../services/authService';
 
@@ -65,10 +67,52 @@ describe('Security: Role Escalation, Tenant Isolation, IDOR, Notification & Driv
     expect(createdSoc.code).toBe('LOW-CODE-99');
     expect(await repo.findSocietyByCode('%%')).toBeUndefined();
     expect(await repo.findSocietyByCode('__')).toBeUndefined();
-    const repoSource = fs.readFileSync(path.resolve(__dirname, '../db/repository.ts'), 'utf8');
-    const findSocBlock = repoSource.slice(repoSource.indexOf('async findSocietyByCode'), repoSource.indexOf('async createSociety'));
-    expect(findSocBlock).toContain(".eq('code', normalized)");
-    expect(findSocBlock).not.toContain('.ilike(');
+
+    // Behaviour test in supabase mode: findSocietyByCode uses exact .eq() matching (never .ilike())
+    const ilikeSpy = vi.fn();
+    const eqCalls: Array<[string, unknown]> = [];
+    const buildChain = () => {
+      const filters: Record<string, unknown> = {};
+      const chain: Record<string, unknown> = {
+        eq: vi.fn((col: string, val: unknown) => {
+          eqCalls.push([col, val]);
+          filters[col] = val;
+          return chain;
+        }),
+        ilike: vi.fn((...args: unknown[]) => {
+          ilikeSpy(...args);
+          return chain;
+        }),
+        maybeSingle: vi.fn(async () => {
+          const matched =
+            filters.code === createdSoc.code && filters.is_active === true ? createdSoc : null;
+          return { data: matched, error: null };
+        }),
+      };
+      return chain;
+    };
+
+    const prevDriver = env.storageDriver;
+    const supaSpy = vi.spyOn(supabaseConfig, 'getSupabaseAdmin').mockReturnValue({
+      from: () => ({
+        select: () => buildChain(),
+      }),
+    } as unknown as ReturnType<typeof supabaseConfig.getSupabaseAdmin>);
+
+    try {
+      (env as { storageDriver: 'supabase' | 'memory' }).storageDriver = 'supabase';
+      const found = await repo.findSocietyByCode('  low-code-99  ');
+      expect(found?.id).toBe(createdSoc.id);
+      const wildcardMatch = await repo.findSocietyByCode('%%');
+      expect(wildcardMatch).toBeUndefined();
+      expect(ilikeSpy).not.toHaveBeenCalled();
+      expect(eqCalls).toContainEqual(['code', 'LOW-CODE-99']);
+      expect(eqCalls).toContainEqual(['code', '%%']);
+      expect(eqCalls).toContainEqual(['is_active', true]);
+    } finally {
+      (env as { storageDriver: 'supabase' | 'memory' }).storageDriver = prevDriver;
+      supaSpy.mockRestore();
+    }
 
     // Public societies list returns only id and name (no code field)
     const pubSocieties = await request(app).get('/api/v1/admin/societies/public');
