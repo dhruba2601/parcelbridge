@@ -28,7 +28,7 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     res.status(400).json({
       error: 'Validation failed',
       code: 'VALIDATION_ERROR',
-      details: err.errors.map((e) => ({
+      details: err.issues.map((e) => ({
         path: e.path.join('.'),
         message: e.message,
       })),

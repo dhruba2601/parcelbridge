@@ -14,7 +14,7 @@ const webhookEventSchema = z.object({
   eventType: z.enum(['parcel.dispatched', 'parcel.arrived_at_gate', 'parcel.cancelled']),
   occurredAt: z.string(),
   platform: z.string().min(2).max(40).optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 webhooksRouter.post(

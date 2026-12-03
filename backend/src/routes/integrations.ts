@@ -29,7 +29,7 @@ const createPartnerSchema = z.object({
 
 const intakeBodySchema = z.object({
   platform: z.string().min(2).max(40).default('generic'),
-  payload: z.record(z.unknown()),
+  payload: z.record(z.string(), z.unknown()),
 });
 
 integrationsRouter.get('/platforms', (_req, res) => {
