@@ -4,8 +4,10 @@ import { env } from '../config/env';
 import { getSupabaseAdmin } from '../config/supabase';
 import { repo } from '../db/repository';
 import { authenticate, requireRoles } from '../middleware/auth';
+import { AppError } from '../middleware/errorHandler';
 import { validateBody } from '../middleware/validate';
 import { getAdminDashboardMetrics } from '../services/adminService';
+import { notificationService } from '../services/notificationService';
 
 export const adminRouter = Router();
 
@@ -165,8 +167,19 @@ adminRouter.post(
   validateBody(createHubSchema),
   async (req, res, next) => {
     try {
+      let targetSocietyId: string | null = req.body.societyId ?? null;
+      if (req.user!.role === 'hub_manager') {
+        if (!req.user!.societyId) {
+          throw new AppError(403, 'Hub manager must be assigned to a society', 'FORBIDDEN');
+        }
+        if (targetSocietyId && targetSocietyId !== req.user!.societyId) {
+          throw new AppError(403, 'Cannot create hubs outside your assigned society', 'FORBIDDEN');
+        }
+        targetSocietyId = req.user!.societyId;
+      }
+
       const hub = await repo.createHub({
-        society_id: req.body.societyId ?? null,
+        society_id: targetSocietyId,
         name: req.body.name,
         code: req.body.code,
         location_description: req.body.locationDescription ?? null,
@@ -177,6 +190,38 @@ adminRouter.post(
         is_demo: false,
       });
       res.status(201).json({ hub });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+adminRouter.get(
+  '/notification-deliveries',
+  authenticate,
+  requireRoles('super_admin', 'society_admin', 'hub_manager'),
+  async (req, res, next) => {
+    try {
+      const societyScope =
+        (req.user!.role === 'society_admin' || req.user!.role === 'hub_manager') && req.user!.societyId
+          ? req.user!.societyId
+          : undefined;
+      const deliveries = await repo.listNotificationDeliveries({ societyId: societyScope });
+      res.json({ deliveries });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+adminRouter.post(
+  '/notification-deliveries/:id/retry',
+  authenticate,
+  requireRoles('super_admin', 'society_admin', 'hub_manager'),
+  async (req, res, next) => {
+    try {
+      const delivery = await notificationService.retryDelivery(String(req.params.id), req.user!);
+      res.json({ delivery });
     } catch (err) {
       next(err);
     }

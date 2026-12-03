@@ -1,9 +1,10 @@
 import QRCode from 'qrcode';
 import { repo } from '../db/repository';
 import { AppError } from '../middleware/errorHandler';
-import { AuthTokenPayload, Parcel, ParcelEvent, ParcelStatus } from '../types';
+import { AuthTokenPayload, LifecycleNotificationEvent, Parcel, ParcelEvent, ParcelStatus } from '../types';
 import { verifyParcelQrToken } from '../utils/crypto';
 import { canTransitionParcelStatus } from '../utils/parcelStateMachine';
+import { notificationService } from './notificationService';
 
 export async function createParcelRecord(
   input: {
@@ -12,6 +13,7 @@ export async function createParcelRecord(
     societyId: string;
     hubId: string;
     courierName: string;
+    courierPartnerId?: string;
     ecommercePlatform?: string;
     description: string;
     weightKg?: number;
@@ -43,6 +45,7 @@ export async function createParcelRecord(
     society_id: input.societyId,
     unit_id: customer.unit_id,
     hub_id: input.hubId,
+    courier_partner_id: input.courierPartnerId ?? null,
     courier_name: input.courierName,
     ecommerce_platform: input.ecommercePlatform ?? null,
     description: input.description,
@@ -64,12 +67,15 @@ export async function createParcelRecord(
     notes: 'Parcel registered in PARCELBRIDGE',
   });
 
-  await repo.addNotification({
-    recipient_id: customer.id,
-    parcel_id: parcel.id,
+  await notificationService.dispatchLifecycleNotification({
+    recipientId: customer.id,
+    recipientEmail: customer.email,
+    recipientPhone: customer.phone,
+    parcelId: parcel.id,
+    eventType: status === 'Received at hub' ? 'parcel.arrived_at_hub' : 'parcel.registered',
+    dedupeKey: `parcel:${parcel.id}:created:${status}`,
     title: 'New Parcel Registered',
     message: `Parcel ${parcel.internal_parcel_code} (${parcel.courier_name}) is now "${status}".`,
-    category: 'parcel_update',
   });
 
   return parcel;
@@ -118,12 +124,26 @@ export async function transitionParcelStatus(
     notes: notes ?? `Status updated to ${newStatus}`,
   });
 
-  await repo.addNotification({
-    recipient_id: parcel.customer_id,
-    parcel_id: parcel.id,
+  const eventType: LifecycleNotificationEvent =
+    newStatus === 'Received at hub'
+      ? 'parcel.arrived_at_hub'
+      : newStatus === 'Ready for delivery' || newStatus === 'Stored'
+        ? 'parcel.ready'
+        : newStatus === 'Out for delivery'
+          ? 'parcel.out_for_delivery'
+          : newStatus === 'Delivered'
+            ? 'parcel.delivered'
+            : newStatus === 'Delivery attempted' || newStatus === 'Cancelled'
+              ? 'parcel.cancelled_or_failed'
+              : 'parcel.registered';
+
+  await notificationService.dispatchLifecycleNotification({
+    recipientId: parcel.customer_id,
+    parcelId: parcel.id,
+    eventType,
+    dedupeKey: `parcel:${parcel.id}:status:${newStatus}`,
     title: `Parcel ${parcel.internal_parcel_code}: ${newStatus}`,
     message: notes ?? `Your parcel status has been updated to ${newStatus}.`,
-    category: 'parcel_update',
   });
 
   return updated;

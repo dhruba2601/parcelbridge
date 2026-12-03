@@ -5,6 +5,7 @@ import { authenticate, requireRoles } from '../middleware/auth';
 import { AppError } from '../middleware/errorHandler';
 import { validateBody } from '../middleware/validate';
 import { enforceCancelRules, enforceRescheduleRules } from '../services/bookingRules';
+import { notificationService } from '../services/notificationService';
 import { createBookingSchema, createSlotSchema, rescheduleSchema } from '../validators/schemas';
 
 export const schedulingRouter = Router();
@@ -116,6 +117,16 @@ schedulingRouter.post(
         actorId: user.sub,
         actorRole: user.role,
       });
+
+      await notificationService.dispatchLifecycleNotification({
+        recipientId: targetCustomerId,
+        parcelId: req.body.parcelId,
+        eventType: 'slot.booked',
+        dedupeKey: `slot.booked:${result.booking_id}`,
+        title: 'Delivery Slot Confirmed',
+        message: 'Your two-hour delivery slot has been confirmed.',
+      });
+
       res.status(201).json({ booking: result });
     } catch (err) {
       next(err);
@@ -157,6 +168,16 @@ schedulingRouter.patch(
         actorId: user.sub,
         actorRole: user.role,
       });
+
+      await notificationService.dispatchLifecycleNotification({
+        recipientId: target.customer_id,
+        parcelId: target.parcel_id,
+        eventType: 'slot.rescheduled',
+        dedupeKey: `slot.rescheduled:${result.booking_id}`,
+        title: 'Delivery Slot Rescheduled',
+        message: 'Your delivery slot has been updated.',
+      });
+
       res.json({ booking: result });
     } catch (err) {
       next(err);
@@ -190,6 +211,16 @@ schedulingRouter.delete(
       }
 
       const booking = await repo.cancelBookingAtomic(String(req.params.id), user.sub);
+
+      await notificationService.dispatchLifecycleNotification({
+        recipientId: target?.customer_id ?? user.sub,
+        parcelId: booking.parcel_id,
+        eventType: 'parcel.cancelled_or_failed',
+        dedupeKey: `slot.cancelled:${booking.id}`,
+        title: 'Delivery Booking Cancelled',
+        message: 'Your delivery slot booking has been cancelled and capacity released.',
+      });
+
       res.json({ booking });
     } catch (err) {
       next(err);

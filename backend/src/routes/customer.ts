@@ -33,6 +33,15 @@ customerRouter.get('/notifications', authenticate, async (req, res, next) => {
   }
 });
 
+customerRouter.get('/notification-deliveries', authenticate, async (req, res, next) => {
+  try {
+    const deliveries = await repo.listNotificationDeliveries({ recipientId: req.user!.sub });
+    res.json({ deliveries });
+  } catch (err) {
+    next(err);
+  }
+});
+
 customerRouter.get('/returns', authenticate, async (req, res, next) => {
   try {
     if (env.storageDriver === 'supabase') {

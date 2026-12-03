@@ -1,37 +1,47 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { repo } from '../db/repository';
+import { AppError } from '../middleware/errorHandler';
 import { validateBody } from '../middleware/validate';
-import { verifyPartnerWebhook } from '../middleware/webhookAuth';
+import { AuthenticatedWebhookRequest, verifyPartnerWebhook } from '../middleware/webhookAuth';
+import { processPartnerWebhookEvent } from '../services/integrationService';
 
 export const webhooksRouter = Router();
 
 const webhookEventSchema = z.object({
   partnerCode: z.string().min(2).max(40),
+  eventId: z.string().min(4).max(120).optional(),
   externalTrackingId: z.string().min(3).max(80),
   eventType: z.enum(['parcel.dispatched', 'parcel.arrived_at_gate', 'parcel.cancelled']),
   occurredAt: z.string(),
+  platform: z.string().min(2).max(40).optional(),
   metadata: z.record(z.unknown()).optional(),
 });
 
-webhooksRouter.post('/courier-event', verifyPartnerWebhook, validateBody(webhookEventSchema), async (req, res, next) => {
-  try {
-    await repo.addAuditLog({
-      actor_id: null,
-      actor_role: 'business_partner',
-      action: `WEBHOOK_${req.body.eventType.toUpperCase()}`,
-      entity_type: 'webhook_event',
-      entity_id: req.body.externalTrackingId,
-      ip_address: req.ip ?? null,
-      details: req.body,
-    });
+webhooksRouter.post(
+  '/courier-event',
+  verifyPartnerWebhook,
+  validateBody(webhookEventSchema),
+  async (req: AuthenticatedWebhookRequest, res, next) => {
+    try {
+      const partner = req.courierPartner;
+      if (!partner) {
+        throw new AppError(401, 'Partner authentication required', 'WEBHOOK_AUTH_MISSING');
+      }
 
-    res.status(202).json({
-      accepted: true,
-      message: 'Partner webhook event verified and queued',
-      externalTrackingId: req.body.externalTrackingId,
-    });
-  } catch (err) {
-    next(err);
+      const idempotencyKey =
+        req.header('X-Idempotency-Key')?.trim() ||
+        req.body.eventId?.trim() ||
+        `${req.body.partnerCode}:${req.body.eventType}:${req.body.externalTrackingId}:${req.header('X-ParcelBridge-Timestamp')}`;
+
+      const result = await processPartnerWebhookEvent({
+        partner,
+        idempotencyKey,
+        payload: req.body,
+      });
+
+      res.status(result.statusCode).json(result);
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { authenticate, requireRoles } from '../middleware/auth';
 import { otpRateLimiter } from '../middleware/rateLimiter';
 import { validateBody } from '../middleware/validate';
@@ -10,9 +11,17 @@ import {
   verifyDeliveryOtp,
 } from '../services/deliveryService';
 import { transitionParcelStatus } from '../services/parcelService';
+import { getParcelProofSignedUrl, uploadParcelProof } from '../services/podService';
 import { dispatchSchema, failDeliverySchema, otpSchema } from '../validators/schemas';
 
 export const deliveryRouter = Router();
+
+const uploadProofSchema = z.object({
+  fileName: z.string().min(1).max(180),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']),
+  contentBase64: z.string().min(4),
+  notes: z.string().max(300).optional(),
+});
 
 deliveryRouter.get(
   '/assignments',
@@ -95,6 +104,44 @@ deliveryRouter.post(
         `Delivery attempt failed: ${req.body.reason}`
       );
       res.json({ parcel });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+deliveryRouter.post(
+  '/:parcelId/proof',
+  authenticate,
+  requireRoles('super_admin', 'society_admin', 'hub_manager', 'delivery_personnel'),
+  validateBody(uploadProofSchema),
+  async (req, res, next) => {
+    try {
+      const result = await uploadParcelProof({
+        parcelId: String(req.params.parcelId),
+        fileName: req.body.fileName,
+        mimeType: req.body.mimeType,
+        contentBase64: req.body.contentBase64,
+        notes: req.body.notes,
+        actor: req.user!,
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+deliveryRouter.get(
+  '/:parcelId/proof-url',
+  authenticate,
+  async (req, res, next) => {
+    try {
+      const result = await getParcelProofSignedUrl({
+        parcelId: String(req.params.parcelId),
+        actor: req.user!,
+      });
+      res.json(result);
     } catch (err) {
       next(err);
     }

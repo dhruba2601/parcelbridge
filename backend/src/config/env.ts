@@ -56,4 +56,17 @@ export const env = {
     minRescheduleNoticeMinutes: Math.max(0, Number(process.env.BOOKING_MIN_RESCHEDULE_NOTICE_MINUTES ?? 30)),
     maxRescheduleAttempts: Math.max(1, Number(process.env.BOOKING_MAX_RESCHEDULE_ATTEMPTS ?? 3)),
   },
+  notifications: {
+    emailWebhookUrl: process.env.NOTIFY_EMAIL_WEBHOOK_URL?.trim() || '',
+    emailApiKey: process.env.NOTIFY_EMAIL_API_KEY?.trim() || '',
+    smsWebhookUrl: process.env.NOTIFY_SMS_WEBHOOK_URL?.trim() || '',
+    smsApiKey: process.env.NOTIFY_SMS_API_KEY?.trim() || '',
+    whatsappWebhookUrl: process.env.NOTIFY_WHATSAPP_WEBHOOK_URL?.trim() || '',
+    whatsappApiKey: process.env.NOTIFY_WHATSAPP_API_KEY?.trim() || '',
+    pushWebhookUrl: process.env.NOTIFY_PUSH_WEBHOOK_URL?.trim() || '',
+    pushApiKey: process.env.NOTIFY_PUSH_API_KEY?.trim() || '',
+    maxRetries: Math.max(0, Number(process.env.NOTIFY_MAX_RETRIES ?? 2)),
+    retryBaseDelayMs: Math.max(1, Number(process.env.NOTIFY_RETRY_BASE_MS ?? 25)),
+  },
+  podSignedUrlTtlSeconds: Math.max(30, Math.min(300, Number(process.env.POD_SIGNED_URL_TTL_SECONDS ?? 120))),
 };

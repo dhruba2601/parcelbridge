@@ -6,15 +6,22 @@ import { AppError } from '../middleware/errorHandler';
 import {
   AuditLog,
   BusinessPartner,
+  CourierPartner,
   DeliveryAssignment,
   DeliveryBooking,
   DeliveryPersonnel,
   DeliverySlot,
+  IntegrationEvent,
+  LifecycleNotificationEvent,
   Notification,
+  NotificationChannel,
+  NotificationDelivery,
+  NotificationDeliveryStatus,
   OtpVerification,
   Parcel,
   ParcelEvent,
   ParcelHub,
+  ParcelProof,
   ParcelStatus,
   Profile,
   ReturnRequest,
@@ -78,6 +85,10 @@ export interface MemoryStore {
   returns: ReturnRequest[];
   tickets: SupportTicket[];
   partners: BusinessPartner[];
+  courierPartners: CourierPartner[];
+  integrationEvents: IntegrationEvent[];
+  notificationDeliveries: NotificationDelivery[];
+  parcelProofs: ParcelProof[];
   auditLogs: AuditLog[];
 }
 
@@ -495,6 +506,10 @@ function buildInitialDemoStore(): MemoryStore {
           },
         ]
       : [],
+    courierPartners: [],
+    integrationEvents: [],
+    notificationDeliveries: [],
+    parcelProofs: [],
     auditLogs: [],
   };
 }
@@ -1038,6 +1053,404 @@ class Repository {
       return;
     }
     this.store.auditLogs.unshift(record);
+  }
+
+  async listCourierPartners(ownerProfileId?: string): Promise<CourierPartner[]> {
+    if (env.storageDriver === 'supabase') {
+      let q = getSupabaseAdmin().from('courier_partners').select('*').order('created_at', { ascending: false });
+      if (ownerProfileId) q = q.eq('owner_profile_id', ownerProfileId);
+      const { data, error } = await q;
+      if (error) throw new AppError(500, error.message, 'DB_ERROR');
+      return (data ?? []) as CourierPartner[];
+    }
+    return ownerProfileId
+      ? this.store.courierPartners.filter((p) => p.owner_profile_id === ownerProfileId)
+      : this.store.courierPartners;
+  }
+
+  async findCourierPartnerByCode(code: string): Promise<CourierPartner | undefined> {
+    const normalized = code.trim().toUpperCase();
+    if (env.storageDriver === 'supabase') {
+      const { data, error } = await getSupabaseAdmin()
+        .from('courier_partners')
+        .select('*')
+        .eq('code', normalized)
+        .maybeSingle();
+      if (error) throw new AppError(500, error.message, 'DB_ERROR');
+      return (data as CourierPartner | null) ?? undefined;
+    }
+    return this.store.courierPartners.find((p) => p.code.toUpperCase() === normalized);
+  }
+
+  async findCourierPartnerById(id: string): Promise<CourierPartner | undefined> {
+    if (env.storageDriver === 'supabase') {
+      const { data, error } = await getSupabaseAdmin()
+        .from('courier_partners')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle();
+      if (error) throw new AppError(500, error.message, 'DB_ERROR');
+      return (data as CourierPartner | null) ?? undefined;
+    }
+    return this.store.courierPartners.find((p) => p.id === id);
+  }
+
+  async createCourierPartner(
+    input: Omit<CourierPartner, 'id' | 'created_at' | 'updated_at'>
+  ): Promise<CourierPartner> {
+    const now = new Date().toISOString();
+    const record: CourierPartner = {
+      ...input,
+      id: uuidv4(),
+      code: input.code.trim().toUpperCase(),
+      created_at: now,
+      updated_at: now,
+    };
+    if (env.storageDriver === 'supabase') {
+      const { data, error } = await getSupabaseAdmin().from('courier_partners').insert(record).select('*').single();
+      if (error) throw new AppError(400, error.message, 'PARTNER_CREATE_FAILED');
+      return data as CourierPartner;
+    }
+    if (this.store.courierPartners.some((p) => p.code === record.code)) {
+      throw new AppError(409, 'Partner code already exists', 'PARTNER_CODE_EXISTS');
+    }
+    this.store.courierPartners.unshift(record);
+    return record;
+  }
+
+  async updateCourierPartner(id: string, patch: Partial<CourierPartner>): Promise<CourierPartner> {
+    const updatedAt = new Date().toISOString();
+    if (env.storageDriver === 'supabase') {
+      const { data, error } = await getSupabaseAdmin()
+        .from('courier_partners')
+        .update({ ...patch, updated_at: updatedAt })
+        .eq('id', id)
+        .select('*')
+        .single();
+      if (error) throw new AppError(400, error.message, 'PARTNER_UPDATE_FAILED');
+      return data as CourierPartner;
+    }
+    const idx = this.store.courierPartners.findIndex((p) => p.id === id);
+    if (idx === -1) throw new AppError(404, 'Courier partner not found', 'NOT_FOUND');
+    this.store.courierPartners[idx] = { ...this.store.courierPartners[idx], ...patch, updated_at: updatedAt };
+    return this.store.courierPartners[idx];
+  }
+
+  async beginIntegrationEvent(input: {
+    partner_id: string;
+    idempotency_key: string;
+    source_type: 'intake' | 'webhook';
+    platform: string;
+    event_type: string;
+    external_tracking_id: string;
+    request_payload: Record<string, unknown>;
+  }): Promise<{ replay: IntegrationEvent | null; event: IntegrationEvent }> {
+    const now = new Date().toISOString();
+    if (env.storageDriver === 'supabase') {
+      const { data: existing } = await getSupabaseAdmin()
+        .from('integration_events')
+        .select('*')
+        .eq('partner_id', input.partner_id)
+        .eq('idempotency_key', input.idempotency_key)
+        .maybeSingle();
+
+      if (existing) {
+        const ev = existing as IntegrationEvent;
+        if (ev.status === 'processed') return { replay: ev, event: ev };
+        if (ev.status === 'processing') {
+          throw new AppError(409, 'Request with this idempotency key is already processing', 'IDEMPOTENCY_CONFLICT');
+        }
+        const { data: retried, error: retryErr } = await getSupabaseAdmin()
+          .from('integration_events')
+          .update({
+            status: 'processing',
+            attempts: ev.attempts + 1,
+            error_message: null,
+            updated_at: now,
+          })
+          .eq('id', ev.id)
+          .select('*')
+          .single();
+        if (retryErr) throw new AppError(500, retryErr.message, 'DB_ERROR');
+        return { replay: null, event: retried as IntegrationEvent };
+      }
+
+      const record: IntegrationEvent = {
+        id: uuidv4(),
+        ...input,
+        parcel_id: null,
+        status: 'processing',
+        attempts: 1,
+        response_payload: null,
+        error_message: null,
+        processed_at: null,
+        created_at: now,
+        updated_at: now,
+      };
+      const { data: created, error } = await getSupabaseAdmin()
+        .from('integration_events')
+        .insert(record)
+        .select('*')
+        .single();
+      if (error) {
+        if (error.code === '23505') {
+          throw new AppError(409, 'Duplicate idempotency key', 'IDEMPOTENCY_CONFLICT');
+        }
+        throw new AppError(400, error.message, 'INTEGRATION_EVENT_FAILED');
+      }
+      return { replay: null, event: created as IntegrationEvent };
+    }
+
+    const existing = this.store.integrationEvents.find(
+      (e) => e.partner_id === input.partner_id && e.idempotency_key === input.idempotency_key
+    );
+    if (existing) {
+      if (existing.status === 'processed') return { replay: existing, event: existing };
+      if (existing.status === 'processing') {
+        throw new AppError(409, 'Request with this idempotency key is already processing', 'IDEMPOTENCY_CONFLICT');
+      }
+      existing.status = 'processing';
+      existing.attempts += 1;
+      existing.error_message = null;
+      existing.updated_at = now;
+      return { replay: null, event: existing };
+    }
+
+    const record: IntegrationEvent = {
+      id: uuidv4(),
+      ...input,
+      parcel_id: null,
+      status: 'processing',
+      attempts: 1,
+      response_payload: null,
+      error_message: null,
+      processed_at: null,
+      created_at: now,
+      updated_at: now,
+    };
+    this.store.integrationEvents.unshift(record);
+    return { replay: null, event: record };
+  }
+
+  async completeIntegrationEvent(
+    id: string,
+    patch: {
+      status: 'processed' | 'failed';
+      parcel_id?: string | null;
+      response_payload?: Record<string, unknown> | null;
+      error_message?: string | null;
+    }
+  ): Promise<IntegrationEvent> {
+    const now = new Date().toISOString();
+    const update = {
+      ...patch,
+      processed_at: patch.status === 'processed' ? now : null,
+      updated_at: now,
+    };
+    if (env.storageDriver === 'supabase') {
+      const { data, error } = await getSupabaseAdmin()
+        .from('integration_events')
+        .update(update)
+        .eq('id', id)
+        .select('*')
+        .single();
+      if (error) throw new AppError(500, error.message, 'DB_ERROR');
+      return data as IntegrationEvent;
+    }
+    const idx = this.store.integrationEvents.findIndex((e) => e.id === id);
+    if (idx === -1) throw new AppError(404, 'Integration event not found', 'NOT_FOUND');
+    this.store.integrationEvents[idx] = { ...this.store.integrationEvents[idx], ...update };
+    return this.store.integrationEvents[idx];
+  }
+
+  async listIntegrationEvents(partnerIds?: string[]): Promise<IntegrationEvent[]> {
+    if (env.storageDriver === 'supabase') {
+      let q = getSupabaseAdmin().from('integration_events').select('*').order('created_at', { ascending: false }).limit(100);
+      if (partnerIds) {
+        if (partnerIds.length === 0) return [];
+        q = q.in('partner_id', partnerIds);
+      }
+      const { data, error } = await q;
+      if (error) throw new AppError(500, error.message, 'DB_ERROR');
+      return (data ?? []) as IntegrationEvent[];
+    }
+    const list = partnerIds
+      ? this.store.integrationEvents.filter((e) => partnerIds.includes(e.partner_id))
+      : this.store.integrationEvents;
+    return list.slice(0, 100);
+  }
+
+  async findNotificationDelivery(
+    recipientId: string,
+    channel: NotificationChannel,
+    dedupeKey: string
+  ): Promise<NotificationDelivery | undefined> {
+    if (env.storageDriver === 'supabase') {
+      const { data } = await getSupabaseAdmin()
+        .from('notification_deliveries')
+        .select('*')
+        .eq('recipient_id', recipientId)
+        .eq('channel', channel)
+        .eq('dedupe_key', dedupeKey)
+        .maybeSingle();
+      return (data as NotificationDelivery | null) ?? undefined;
+    }
+    return this.store.notificationDeliveries.find(
+      (d) => d.recipient_id === recipientId && d.channel === channel && d.dedupe_key === dedupeKey
+    );
+  }
+
+  async findNotificationDeliveryById(id: string): Promise<NotificationDelivery | undefined> {
+    if (env.storageDriver === 'supabase') {
+      const { data } = await getSupabaseAdmin()
+        .from('notification_deliveries')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle();
+      return (data as NotificationDelivery | null) ?? undefined;
+    }
+    return this.store.notificationDeliveries.find((d) => d.id === id);
+  }
+
+  async upsertNotificationDelivery(input: {
+    notification_id: string | null;
+    recipient_id: string;
+    parcel_id: string | null;
+    event_type: LifecycleNotificationEvent;
+    dedupe_key: string;
+    channel: NotificationChannel;
+    status: NotificationDeliveryStatus;
+    attempts: number;
+    provider_name: string | null;
+    provider_message_id: string | null;
+    error_message: string | null;
+  }): Promise<NotificationDelivery> {
+    const now = new Date().toISOString();
+    if (env.storageDriver === 'supabase') {
+      const existing = await this.findNotificationDelivery(input.recipient_id, input.channel, input.dedupe_key);
+      if (existing) {
+        const { data, error } = await getSupabaseAdmin()
+          .from('notification_deliveries')
+          .update({
+            status: input.status,
+            attempts: input.attempts,
+            provider_name: input.provider_name,
+            provider_message_id: input.provider_message_id,
+            error_message: input.error_message,
+            last_attempt_at: now,
+            updated_at: now,
+          })
+          .eq('id', existing.id)
+          .select('*')
+          .single();
+        if (error) throw new AppError(500, error.message, 'DB_ERROR');
+        return data as NotificationDelivery;
+      }
+      const record: NotificationDelivery = {
+        id: uuidv4(),
+        ...input,
+        last_attempt_at: now,
+        created_at: now,
+        updated_at: now,
+      };
+      const { data, error } = await getSupabaseAdmin()
+        .from('notification_deliveries')
+        .insert(record)
+        .select('*')
+        .single();
+      if (error) throw new AppError(500, error.message, 'DB_ERROR');
+      return data as NotificationDelivery;
+    }
+
+    const existing = this.store.notificationDeliveries.find(
+      (d) =>
+        d.recipient_id === input.recipient_id &&
+        d.channel === input.channel &&
+        d.dedupe_key === input.dedupe_key
+    );
+    if (existing) {
+      Object.assign(existing, {
+        status: input.status,
+        attempts: input.attempts,
+        provider_name: input.provider_name,
+        provider_message_id: input.provider_message_id,
+        error_message: input.error_message,
+        last_attempt_at: now,
+        updated_at: now,
+      });
+      return existing;
+    }
+    const record: NotificationDelivery = {
+      id: uuidv4(),
+      ...input,
+      last_attempt_at: now,
+      created_at: now,
+      updated_at: now,
+    };
+    this.store.notificationDeliveries.unshift(record);
+    return record;
+  }
+
+  async listNotificationDeliveries(filter?: {
+    recipientId?: string;
+    societyId?: string;
+  }): Promise<NotificationDelivery[]> {
+    if (env.storageDriver === 'supabase') {
+      let q = getSupabaseAdmin()
+        .from('notification_deliveries')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (filter?.recipientId) q = q.eq('recipient_id', filter.recipientId);
+      const { data, error } = await q;
+      if (error) throw new AppError(500, error.message, 'DB_ERROR');
+      const rows = (data ?? []) as NotificationDelivery[];
+      if (filter?.societyId) {
+        const socParcels = await this.listParcels({ societyId: filter.societyId });
+        const ids = new Set(socParcels.map((p) => p.id));
+        return rows.filter((r) => r.parcel_id && ids.has(r.parcel_id));
+      }
+      return rows;
+    }
+
+    let list = this.store.notificationDeliveries;
+    if (filter?.recipientId) {
+      list = list.filter((d) => d.recipient_id === filter.recipientId);
+    }
+    if (filter?.societyId) {
+      const ids = new Set(this.store.parcels.filter((p) => p.society_id === filter.societyId).map((p) => p.id));
+      list = list.filter((d) => d.parcel_id && ids.has(d.parcel_id));
+    }
+    return list.slice(0, 100);
+  }
+
+  async createParcelProof(input: Omit<ParcelProof, 'id' | 'created_at'>): Promise<ParcelProof> {
+    const record: ParcelProof = {
+      ...input,
+      id: uuidv4(),
+      created_at: new Date().toISOString(),
+    };
+    if (env.storageDriver === 'supabase') {
+      const { data, error } = await getSupabaseAdmin().from('parcel_proofs').insert(record).select('*').single();
+      if (error) throw new AppError(400, error.message, 'POD_SAVE_FAILED');
+      return data as ParcelProof;
+    }
+    this.store.parcelProofs.unshift(record);
+    return record;
+  }
+
+  async findLatestParcelProof(parcelId: string): Promise<ParcelProof | undefined> {
+    if (env.storageDriver === 'supabase') {
+      const { data } = await getSupabaseAdmin()
+        .from('parcel_proofs')
+        .select('*')
+        .eq('parcel_id', parcelId)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      return (data as ParcelProof | null) ?? undefined;
+    }
+    return this.store.parcelProofs.find((p) => p.parcel_id === parcelId);
   }
 }
 

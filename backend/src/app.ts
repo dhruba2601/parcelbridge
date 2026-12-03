@@ -12,6 +12,7 @@ import { authRouter } from './routes/auth';
 import { customerRouter } from './routes/customer';
 import { deliveryRouter } from './routes/delivery';
 import { healthRouter } from './routes/health';
+import { integrationsRouter } from './routes/integrations';
 import { parcelsRouter } from './routes/parcels';
 import { partnersRouter } from './routes/partners';
 import { schedulingRouter } from './routes/scheduling';
@@ -38,7 +39,7 @@ export function createApp() {
 
   app.use(
     express.json({
-      limit: '1mb',
+      limit: '8mb',
       verify: (req, _res, buf) => {
         (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
       },
@@ -62,6 +63,7 @@ export function createApp() {
   app.use('/api/v1/delivery', deliveryRouter);
   app.use('/api/v1/partners', partnersRouter);
   app.use('/api/v1/customer', customerRouter);
+  app.use('/api/v1/integrations', integrationsRouter);
   app.use('/api/v1/webhooks', webhooksRouter);
 
   app.use((_req, res) => {

@@ -146,15 +146,12 @@ export async function dispatchParcelAndGenerateOtp(
     repo.memory.assignments.unshift(assignment);
   }
 
-  await transitionParcelStatus(parcel.id, 'Out for delivery', actor, 'Dispatched with delivery personnel');
-
-  await repo.addNotification({
-    recipient_id: parcel.customer_id,
-    parcel_id: parcel.id,
-    title: `Delivery OTP for ${parcel.internal_parcel_code}`,
-    message: `Your parcel is out for delivery. Share OTP ${otp} with the delivery executive at handover (valid 30 mins).`,
-    category: 'otp_alert',
-  });
+  await transitionParcelStatus(
+    parcel.id,
+    'Out for delivery',
+    actor,
+    'Your parcel is out for delivery. Share your 6-digit handover OTP with the delivery executive at handover (valid 30 mins).'
+  );
 
   return {
     assignment,

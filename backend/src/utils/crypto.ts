@@ -97,3 +97,68 @@ export function verifyWebhookSignature(
   const b = Buffer.from(expected, 'utf8');
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
+
+/**
+ * Generates a partner API key, its non-secret prefix, and its HMAC-SHA256 hash.
+ */
+export function generatePartnerApiKey(): { apiKey: string; prefix: string; apiKeyHash: string } {
+  const raw = crypto.randomBytes(24).toString('hex');
+  const apiKey = `pb_live_${raw}`;
+  return {
+    apiKey,
+    prefix: apiKey.slice(0, 16),
+    apiKeyHash: hashPartnerApiKey(apiKey),
+  };
+}
+
+export function hashPartnerApiKey(apiKey: string): string {
+  return crypto
+    .createHmac('sha256', env.webhookSharedSecret)
+    .update(apiKey.trim())
+    .digest('hex');
+}
+
+export function verifyPartnerApiKey(apiKey: string, storedHash: string): boolean {
+  const computed = hashPartnerApiKey(apiKey);
+  const a = Buffer.from(computed, 'utf8');
+  const b = Buffer.from(storedHash, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function deriveEncryptionKey(): Buffer {
+  return crypto.createHash('sha256').update(env.webhookSharedSecret).digest();
+}
+
+export function generatePartnerWebhookSecret(): { secret: string; ciphertext: string } {
+  const secret = `whsec_${crypto.randomBytes(24).toString('hex')}`;
+  return {
+    secret,
+    ciphertext: encryptPartnerSecret(secret),
+  };
+}
+
+export function encryptPartnerSecret(plaintext: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', deriveEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptPartnerSecret(ciphertext: string): string {
+  const [ivHex, tagHex, dataHex] = ciphertext.split(':');
+  if (!ivHex || !tagHex || !dataHex) {
+    throw new Error('Malformed encrypted partner secret');
+  }
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    deriveEncryptionKey(),
+    Buffer.from(ivHex, 'hex')
+  );
+  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(dataHex, 'hex')),
+    decipher.final(),
+  ]);
+  return decrypted.toString('utf8');
+}

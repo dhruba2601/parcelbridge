@@ -87,6 +87,7 @@ export interface Parcel {
   society_id: string;
   unit_id: string | null;
   hub_id: string;
+  courier_partner_id?: string | null;
   courier_name: string;
   ecommerce_platform: string | null;
   description: string;
@@ -253,4 +254,88 @@ export interface AuthTokenPayload {
   email: string;
   role: UserRole;
   societyId: string | null;
+}
+
+export interface CourierPartner {
+  id: string;
+  owner_profile_id: string | null;
+  name: string;
+  code: string;
+  integration_status: 'planned' | 'sandbox' | 'active' | 'paused';
+  webhook_endpoint: string | null;
+  api_key_prefix: string | null;
+  api_key_hash: string | null;
+  webhook_secret_ciphertext: string | null;
+  allowed_platforms: string[];
+  allowed_events: string[];
+  allowed_society_ids: string[] | null;
+  supported_regions: string[];
+  is_active: boolean;
+  is_demo: boolean;
+  rotated_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IntegrationEvent {
+  id: string;
+  partner_id: string;
+  idempotency_key: string;
+  source_type: 'intake' | 'webhook';
+  platform: string;
+  event_type: string;
+  external_tracking_id: string;
+  parcel_id: string | null;
+  status: 'processing' | 'processed' | 'failed';
+  attempts: number;
+  request_payload: Record<string, unknown>;
+  response_payload: Record<string, unknown> | null;
+  error_message: string | null;
+  processed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type NotificationChannel = 'in_app' | 'email' | 'sms' | 'whatsapp' | 'push';
+export type NotificationDeliveryStatus = 'SENT' | 'FAILED' | 'PENDING' | 'NOT_CONFIGURED';
+export type LifecycleNotificationEvent =
+  | 'parcel.registered'
+  | 'parcel.arrived_at_hub'
+  | 'parcel.ready'
+  | 'slot.booked'
+  | 'slot.rescheduled'
+  | 'parcel.out_for_delivery'
+  | 'parcel.delivered'
+  | 'parcel.cancelled_or_failed';
+
+export interface NotificationDelivery {
+  id: string;
+  notification_id: string | null;
+  recipient_id: string;
+  parcel_id: string | null;
+  event_type: LifecycleNotificationEvent;
+  dedupe_key: string;
+  channel: NotificationChannel;
+  status: NotificationDeliveryStatus;
+  attempts: number;
+  provider_name: string | null;
+  provider_message_id: string | null;
+  error_message: string | null;
+  last_attempt_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ParcelProof {
+  id: string;
+  parcel_id: string;
+  society_id: string;
+  uploaded_by: string;
+  storage_bucket: string;
+  storage_path: string;
+  mime_type: 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf';
+  file_size_bytes: number;
+  notes: string | null;
+  created_at: string;
 }

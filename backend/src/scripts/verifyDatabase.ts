@@ -23,6 +23,9 @@ const REQUIRED_TABLES = [
   'return_requests',
   'support_tickets',
   'audit_logs',
+  'integration_events',
+  'notification_deliveries',
+  'parcel_proofs',
 ];
 
 async function verifySupabaseDatabase() {
