@@ -1,4 +1,3 @@
-import { env } from '../config/env';
 import { repo } from '../db/repository';
 import { resolvePlatformAdapter } from '../integrations/adapters';
 import { AppError } from '../middleware/errorHandler';
@@ -141,9 +140,11 @@ export async function authenticatePartnerWebhook(
   const partner = await repo.findCourierPartnerByCode(partnerCode);
   assertPartnerOperational(partner);
 
-  const secret = partner.webhook_secret_ciphertext
-    ? decryptPartnerSecret(partner.webhook_secret_ciphertext)
-    : env.webhookSharedSecret;
+  if (!partner.webhook_secret_ciphertext) {
+    throw new AppError(403, 'Partner webhook secret is not configured', 'WEBHOOK_SECRET_NOT_CONFIGURED');
+  }
+
+  const secret = decryptPartnerSecret(partner.webhook_secret_ciphertext);
 
   if (!verifyWebhookSignature(timestamp, rawBody, signature, secret, 300)) {
     throw new AppError(401, 'Invalid or expired webhook signature', 'WEBHOOK_SIGNATURE_INVALID');

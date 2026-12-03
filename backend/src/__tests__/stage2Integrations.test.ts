@@ -358,4 +358,45 @@ describe('Stage 2: Universal E-Commerce Integration Engine & Webhooks', () => {
     expect(partnersRes.status).toBe(200);
     expect(partnersRes.body.partners.map((p: { code: string }) => p.code)).toEqual(['OWN_P1']);
   });
+
+  it('rejects partner without a stored webhook secret (no global fallback)', async () => {
+    await repo.createCourierPartner({
+      owner_profile_id: partnerUserId,
+      name: 'No Secret Partner',
+      code: 'NO_SEC_P1',
+      integration_status: 'sandbox',
+      webhook_endpoint: null,
+      api_key_prefix: null,
+      api_key_hash: null,
+      webhook_secret_ciphertext: null,
+      allowed_platforms: ['generic'],
+      allowed_events: ['parcel.arrived_at_gate'],
+      allowed_society_ids: [society1Id],
+      supported_regions: ['India'],
+      is_active: true,
+      is_demo: false,
+      rotated_at: null,
+      revoked_at: null,
+    });
+
+    const ts = String(Math.floor(Date.now() / 1000));
+    const payload = JSON.stringify({
+      partnerCode: 'NO_SEC_P1',
+      externalTrackingId: 'DEMO-AMZ-884120',
+      eventType: 'parcel.arrived_at_gate',
+      occurredAt: new Date().toISOString(),
+    });
+    const sig = `sha256=${signWebhookPayload(ts, payload, 'any-fallback-secret')}`;
+
+    const res = await request(app)
+      .post('/api/v1/webhooks/courier-event')
+      .set('X-Partner-Code', 'NO_SEC_P1')
+      .set('X-ParcelBridge-Timestamp', ts)
+      .set('X-ParcelBridge-Signature', sig)
+      .set('Content-Type', 'application/json')
+      .send(payload);
+
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('WEBHOOK_SECRET_NOT_CONFIGURED');
+  });
 });

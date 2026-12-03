@@ -68,7 +68,7 @@ export function verifyOtpHash(otp: string, storedHash: string): boolean {
  * Verifies partner webhook HMAC-SHA256 signature with replay-window protection.
  * Header format: X-ParcelBridge-Signature: sha256=<hex>
  */
-export function signWebhookPayload(timestamp: string, rawBody: string, secret = env.webhookSharedSecret): string {
+export function signWebhookPayload(timestamp: string, rawBody: string, secret: string): string {
   return crypto
     .createHmac('sha256', secret)
     .update(`${timestamp}.${rawBody}`)
@@ -79,7 +79,7 @@ export function verifyWebhookSignature(
   timestamp: string,
   rawBody: string,
   signatureHeader: string,
-  secret = env.webhookSharedSecret,
+  secret: string,
   maxSkewSeconds = 300
 ): boolean {
   const ts = Number(timestamp);

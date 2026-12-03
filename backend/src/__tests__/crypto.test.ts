@@ -26,12 +26,14 @@ describe('Crypto & Security Utilities', () => {
   });
 
   it('verifies webhook HMAC signatures and rejects stale timestamps', () => {
+    const secret = 'whsec_test_partner_secret_123456';
     const ts = String(Math.floor(Date.now() / 1000));
     const body = JSON.stringify({ eventType: 'parcel.dispatched' });
-    const sig = `sha256=${signWebhookPayload(ts, body)}`;
-    expect(verifyWebhookSignature(ts, body, sig)).toBe(true);
+    const sig = `sha256=${signWebhookPayload(ts, body, secret)}`;
+    expect(verifyWebhookSignature(ts, body, sig, secret)).toBe(true);
+    expect(verifyWebhookSignature(ts, body, sig, 'whsec_wrong_secret')).toBe(false);
 
     const oldTs = String(Math.floor(Date.now() / 1000) - 9999);
-    expect(verifyWebhookSignature(oldTs, body, sig)).toBe(false);
+    expect(verifyWebhookSignature(oldTs, body, sig, secret)).toBe(false);
   });
 });
