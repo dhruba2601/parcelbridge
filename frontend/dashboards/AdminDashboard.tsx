@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Building2, QrCode, Users, Warehouse } from 'lucide-react';
+import { Building2, CalendarPlus, PackagePlus, QrCode, Users, Warehouse } from 'lucide-react';
 import { DashboardShell } from '@/components/layout/DashboardShell';
 import { Button, Card, Input } from '@/components/ui/Primitives';
 import { StatusBadge } from '@/components/parcels/StatusBadge';
@@ -30,24 +30,75 @@ interface AdminDashboardData {
     qr_token: string;
   }>;
   societies: Array<{ id: string; name: string; code: string; city: string }>;
-  hubs: Array<{ id: string; name: string; code: string; capacity: number; current_occupancy: number }>;
+  hubs: Array<{ id: string; society_id?: string | null; name: string; code: string; capacity: number; current_occupancy: number }>;
+}
+
+interface ResidentOption {
+  id: string;
+  full_name: string;
+  flat_number: string | null;
+  society_id: string | null;
+}
+
+interface SlotItem {
+  id: string;
+  hub_id: string;
+  society_id: string;
+  slot_date: string;
+  start_time: string;
+  end_time: string;
+  max_capacity: number;
+  booked_count: number;
 }
 
 export default function AdminDashboardPage() {
-  const { token } = useAuth();
+  const { user, token } = useAuth();
   const [data, setData] = useState<AdminDashboardData | null>(null);
+  const [residents, setResidents] = useState<ResidentOption[]>([]);
+  const [slots, setSlots] = useState<SlotItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [qrInput, setQrInput] = useState('');
+  const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
+
+  // Parcel registration state
+  const [customerId, setCustomerId] = useState('');
+  const [hubId, setHubId] = useState('');
+  const [externalTrackingId, setExternalTrackingId] = useState('');
+  const [courierName, setCourierName] = useState('');
+  const [ecommercePlatform, setEcommercePlatform] = useState('');
+  const [description, setDescription] = useState('');
+  const [storageLocation, setStorageLocation] = useState('');
+
+  // Delivery slot creation state
+  const [slotDate, setSlotDate] = useState('');
+  const [startTime, setStartTime] = useState('10:00');
+  const [endTime, setEndTime] = useState('12:00');
+  const [maxCapacity, setMaxCapacity] = useState('10');
 
   const loadDashboard = useCallback(async () => {
     if (!token) return;
+    setLoading(true);
+    setError('');
     try {
-      const res = await apiRequest<AdminDashboardData>('/admin/dashboard', { token });
-      setData(res);
-    } catch {
-      // handled
+      const societyQuery = user?.society_id ? `?societyId=${user.society_id}` : '';
+      const [dashRes, resRes, slotRes] = await Promise.all([
+        apiRequest<AdminDashboardData>('/admin/dashboard', { token }),
+        apiRequest<{ residents: ResidentOption[] }>('/admin/residents', { token }),
+        apiRequest<{ slots: SlotItem[] }>(`/delivery-slots${societyQuery}`, { token }),
+      ]);
+      setData(dashRes);
+      setResidents(resRes.residents);
+      setSlots(slotRes.slots);
+      if (!customerId && resRes.residents[0]) setCustomerId(resRes.residents[0].id);
+      if (!hubId && dashRes.hubs[0]) setHubId(dashRes.hubs[0].id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load admin dashboard');
+    } finally {
+      setLoading(false);
     }
-  }, [token]);
+  }, [token, user?.society_id, customerId, hubId]);
 
   useEffect(() => {
     loadDashboard();
@@ -55,8 +106,10 @@ export default function AdminDashboardPage() {
 
   async function handleScanQr(e: React.FormEvent) {
     e.preventDefault();
-    if (!token || !qrInput.trim()) return;
+    if (!token || !qrInput.trim() || submitting) return;
+    setSubmitting(true);
     setFeedback('');
+    setError('');
     try {
       const res = await apiRequest<{ parcel: { internal_parcel_code: string; current_status: string } }>('/parcels/scan-qr', {
         method: 'POST',
@@ -67,12 +120,95 @@ export default function AdminDashboardPage() {
       setQrInput('');
       await loadDashboard();
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'QR scan failed');
+      setError(err instanceof Error ? err.message : 'QR scan failed');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRegisterParcel(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !customerId || !hubId || submitting) return;
+    const selectedResident = residents.find((r) => r.id === customerId);
+    const selectedHub = data?.hubs.find((h) => h.id === hubId);
+    const societyId = user?.society_id || selectedResident?.society_id || selectedHub?.society_id || data?.societies[0]?.id;
+    if (!societyId) {
+      setError('Unable to determine target society for this parcel.');
+      return;
+    }
+
+    setSubmitting(true);
+    setFeedback('');
+    setError('');
+    try {
+      const res = await apiRequest<{ parcel: { internal_parcel_code: string } }>('/parcels', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          externalTrackingId: externalTrackingId.trim(),
+          customerId,
+          societyId,
+          hubId,
+          courierName: courierName.trim(),
+          ecommercePlatform: ecommercePlatform.trim() || undefined,
+          description: description.trim(),
+          storageLocation: storageLocation.trim() || undefined,
+          initialStatus: 'Stored',
+        }),
+      });
+      setFeedback(`Registered parcel ${res.parcel.internal_parcel_code} and notified resident.`);
+      setExternalTrackingId('');
+      setCourierName('');
+      setEcommercePlatform('');
+      setDescription('');
+      setStorageLocation('');
+      await loadDashboard();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Parcel registration failed');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCreateSlot(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !hubId || !slotDate || submitting) return;
+    const selectedHub = data?.hubs.find((h) => h.id === hubId);
+    const societyId = user?.society_id || selectedHub?.society_id || data?.societies[0]?.id;
+    if (!societyId) {
+      setError('Unable to determine target society for delivery slot.');
+      return;
+    }
+
+    setSubmitting(true);
+    setFeedback('');
+    setError('');
+    try {
+      await apiRequest('/delivery-slots', {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          hubId,
+          societyId,
+          slotDate,
+          startTime: startTime.length === 5 ? `${startTime}:00` : startTime,
+          endTime: endTime.length === 5 ? `${endTime}:00` : endTime,
+          maxCapacity: Number(maxCapacity),
+        }),
+      });
+      setFeedback(`Created delivery slot on ${slotDate} (${startTime} - ${endTime}).`);
+      await loadDashboard();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Slot creation failed');
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleStatusChange(parcelId: string, status: string) {
-    if (!token) return;
+    if (!token || submitting) return;
+    setSubmitting(true);
+    setError('');
     try {
       await apiRequest(`/parcels/${parcelId}/status`, {
         method: 'PATCH',
@@ -82,7 +218,9 @@ export default function AdminDashboardPage() {
       setFeedback(`Updated parcel status to ${status}`);
       await loadDashboard();
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Status update failed');
+      setError(err instanceof Error ? err.message : 'Status update failed');
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -91,12 +229,21 @@ export default function AdminDashboardPage() {
   return (
     <DashboardShell
       title="Operations & Hub Administration"
-      subtitle="Monitor societies, smart hubs, parcel inventory, QR intake, and operational KPIs"
+      subtitle="Register incoming parcels, manage two-hour delivery slots, scan QR tags, and monitor KPIs"
     >
+      {error && (
+        <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">
+          {error}
+        </div>
+      )}
       {feedback && (
         <div className="mb-6 rounded-lg border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm font-medium text-cyan-900">
           {feedback}
         </div>
+      )}
+
+      {loading && !data && (
+        <Card className="mb-6 p-5 text-sm text-slate-500">Loading hub operations data...</Card>
       )}
 
       {/* KPI Grid */}
@@ -119,6 +266,149 @@ export default function AdminDashboardPage() {
         ))}
       </div>
 
+      {/* Parcel Intake & Slot Management */}
+      <div className="mt-8 grid gap-6 lg:grid-cols-2">
+        <Card className="p-5">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0a192f]">
+            <PackagePlus className="h-4 w-4 text-cyan-600" />
+            Register Incoming Parcel
+          </h2>
+          <form onSubmit={handleRegisterParcel} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Resident / Unit</label>
+              <select
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                value={customerId}
+                onChange={(e) => setCustomerId(e.target.value)}
+                required
+              >
+                <option value="">Select resident...</option>
+                {residents.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.full_name} {r.flat_number ? `(Flat ${r.flat_number})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Parcel Hub</label>
+              <select
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                value={hubId}
+                onChange={(e) => setHubId(e.target.value)}
+                required
+              >
+                <option value="">Select hub...</option>
+                {data?.hubs.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name} ({h.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Input
+              label="External Tracking ID"
+              placeholder="e.g. AWB-902145"
+              value={externalTrackingId}
+              onChange={(e) => setExternalTrackingId(e.target.value)}
+              required
+            />
+            <Input
+              label="Courier Name"
+              placeholder="e.g. Delhivery / BlueDart"
+              value={courierName}
+              onChange={(e) => setCourierName(e.target.value)}
+              required
+            />
+            <Input
+              label="E-Commerce Platform (Optional)"
+              placeholder="e.g. Flipkart / Amazon / D2C"
+              value={ecommercePlatform}
+              onChange={(e) => setEcommercePlatform(e.target.value)}
+            />
+            <Input
+              label="Package Description"
+              placeholder="e.g. Electronics Box"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              required
+            />
+            <Input
+              label="Storage Rack (Optional)"
+              placeholder="e.g. Rack-B2"
+              value={storageLocation}
+              onChange={(e) => setStorageLocation(e.target.value)}
+            />
+            <div className="sm:col-span-2">
+              <Button type="submit" size="sm" className="w-full" disabled={submitting}>
+                {submitting ? 'Registering...' : 'Register Parcel at Hub'}
+              </Button>
+            </div>
+          </form>
+        </Card>
+
+        <Card className="p-5">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0a192f]">
+            <CalendarPlus className="h-4 w-4 text-cyan-600" />
+            Delivery Slot Management ({slots.length})
+          </h2>
+          <form onSubmit={handleCreateSlot} className="mt-4 grid grid-cols-2 gap-3">
+            <Input
+              label="Slot Date"
+              type="date"
+              value={slotDate}
+              onChange={(e) => setSlotDate(e.target.value)}
+              required
+            />
+            <Input
+              label="Max Capacity"
+              type="number"
+              min={1}
+              max={500}
+              value={maxCapacity}
+              onChange={(e) => setMaxCapacity(e.target.value)}
+              required
+            />
+            <Input
+              label="Start Time"
+              type="time"
+              value={startTime}
+              onChange={(e) => setStartTime(e.target.value)}
+              required
+            />
+            <Input
+              label="End Time"
+              type="time"
+              value={endTime}
+              onChange={(e) => setEndTime(e.target.value)}
+              required
+            />
+            <div className="col-span-2">
+              <Button type="submit" size="sm" variant="outline" className="w-full" disabled={submitting}>
+                {submitting ? 'Creating...' : 'Create Two-Hour Slot'}
+              </Button>
+            </div>
+          </form>
+
+          <div className="mt-4 max-h-40 space-y-2 overflow-y-auto text-xs">
+            {slots.length === 0 ? (
+              <p className="text-slate-500">No active delivery slots configured.</p>
+            ) : (
+              slots.map((s) => (
+                <div key={s.id} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2">
+                  <span className="font-medium text-slate-800">
+                    {s.slot_date} • {s.start_time.slice(0, 5)} - {s.end_time.slice(0, 5)}
+                  </span>
+                  <span className="font-semibold text-cyan-700">
+                    {s.booked_count}/{s.max_capacity} booked ({Math.max(0, s.max_capacity - s.booked_count)} left)
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </Card>
+      </div>
+
       {/* QR Scanner & Society/Hub Summary */}
       <div className="mt-8 grid gap-6 lg:grid-cols-3">
         <Card className="p-5">
@@ -136,7 +426,7 @@ export default function AdminDashboardPage() {
               onChange={(e) => setQrInput(e.target.value)}
               required
             />
-            <Button type="submit" size="sm" className="w-full">
+            <Button type="submit" size="sm" className="w-full" disabled={submitting}>
               Verify & Scan QR
             </Button>
           </form>
@@ -209,12 +499,12 @@ export default function AdminDashboardPage() {
                   </td>
                   <td className="px-5 py-3.5">
                     {p.current_status === 'Expected' && (
-                      <Button size="sm" variant="outline" onClick={() => handleStatusChange(p.id, 'Received at hub')}>
+                      <Button size="sm" variant="outline" disabled={submitting} onClick={() => handleStatusChange(p.id, 'Received at hub')}>
                         Mark Received
                       </Button>
                     )}
                     {p.current_status === 'Stored' && (
-                      <Button size="sm" variant="outline" onClick={() => handleStatusChange(p.id, 'Ready for delivery')}>
+                      <Button size="sm" variant="outline" disabled={submitting} onClick={() => handleStatusChange(p.id, 'Ready for delivery')}>
                         Mark Ready
                       </Button>
                     )}

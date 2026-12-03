@@ -3,8 +3,10 @@ import { env } from '../config/env';
 import { getSupabaseAdmin } from '../config/supabase';
 import { repo } from '../db/repository';
 import { AppError } from '../middleware/errorHandler';
-import { AuthTokenPayload, DeliveryAssignment, OtpVerification } from '../types';
+import { AuthTokenPayload, DeliveryAssignment, DeliveryBooking, DeliverySlot, OtpVerification } from '../types';
 import { generateOtpPair, verifyOtpHash } from '../utils/crypto';
+import { canTransitionParcelStatus } from '../utils/parcelStateMachine';
+import { enforceDispatchBookingRules } from './bookingRules';
 import { transitionParcelStatus } from './parcelService';
 
 export async function dispatchParcelAndGenerateOtp(
@@ -15,6 +17,61 @@ export async function dispatchParcelAndGenerateOtp(
 ): Promise<{ assignment: DeliveryAssignment; demoOtpPreview?: string; expiresAt: string }> {
   const parcel = await repo.findParcelById(parcelId);
   if (!parcel) throw new AppError(404, 'Parcel not found', 'NOT_FOUND');
+
+  // 1. Enforce society & role authorization BEFORE creating OTP or assignment records
+  if (actor.role === 'society_admin' || actor.role === 'hub_manager') {
+    if (!actor.societyId || parcel.society_id !== actor.societyId) {
+      throw new AppError(403, 'Society/hub staff cannot dispatch parcels in another society', 'FORBIDDEN');
+    }
+  } else if (actor.role !== 'super_admin') {
+    throw new AppError(403, 'Insufficient permissions to dispatch parcel', 'FORBIDDEN');
+  }
+
+  // 2. Validate target delivery personnel exists and belongs to the parcel's society
+  if (env.storageDriver === 'supabase') {
+    const { data: person, error: pErr } = await getSupabaseAdmin()
+      .from('delivery_personnel')
+      .select('id, hub_id, parcel_hubs(society_id)')
+      .eq('id', personnelId)
+      .maybeSingle();
+    if (pErr || !person) {
+      throw new AppError(404, 'Delivery personnel not found', 'PERSONNEL_NOT_FOUND');
+    }
+    const hubInfo = (person as { parcel_hubs?: { society_id?: string | null } | null }).parcel_hubs;
+    if (hubInfo?.society_id && hubInfo.society_id !== parcel.society_id) {
+      throw new AppError(403, 'Delivery personnel belongs to a different society', 'FORBIDDEN_PERSONNEL_SOCIETY');
+    }
+  } else {
+    const person = repo.memory.personnel.find((p) => p.id === personnelId);
+    if (!person) {
+      throw new AppError(404, 'Delivery personnel not found', 'PERSONNEL_NOT_FOUND');
+    }
+    const hub = person.hub_id ? repo.memory.hubs.find((h) => h.id === person.hub_id) : undefined;
+    if (hub?.society_id && hub.society_id !== parcel.society_id) {
+      throw new AppError(403, 'Delivery personnel belongs to a different society', 'FORBIDDEN_PERSONNEL_SOCIETY');
+    }
+  }
+
+  // 3. Validate parcel state transition BEFORE creating OTP or assignment records
+  if (!canTransitionParcelStatus(parcel.current_status, 'Out for delivery')) {
+    throw new AppError(
+      400,
+      `Invalid parcel status transition from "${parcel.current_status}" to "Out for delivery"`,
+      'INVALID_STATUS_TRANSITION'
+    );
+  }
+
+  // 4. Resolve active confirmed booking (if any) and validate booking rules
+  const bookings = await repo.listBookings();
+  const activeBooking: DeliveryBooking | undefined = bookings.find(
+    (b) => b.parcel_id === parcel.id && b.status === 'confirmed'
+  );
+  let bookingSlot: DeliverySlot | undefined;
+  if (activeBooking) {
+    const slots = await repo.listSlots({ societyId: parcel.society_id });
+    bookingSlot = slots.find((s) => s.id === activeBooking.slot_id);
+  }
+  enforceDispatchBookingRules(parcel, activeBooking, bookingSlot);
 
   // Generate OTP pair (hashed for storage, plaintext only for notification/demo)
   const { otp, otpHash } = generateOtpPair();
@@ -51,7 +108,7 @@ export async function dispatchParcelAndGenerateOtp(
       .insert({
         id: uuidv4(),
         parcel_id: parcel.id,
-        booking_id: null,
+        booking_id: activeBooking ? activeBooking.id : null,
         personnel_id: personnelId,
         assigned_by: actor.sub,
         route_sequence: 1,
@@ -75,7 +132,7 @@ export async function dispatchParcelAndGenerateOtp(
     assignment = {
       id: uuidv4(),
       parcel_id: parcel.id,
-      booking_id: null,
+      booking_id: activeBooking ? activeBooking.id : null,
       personnel_id: personnelId,
       assigned_by: actor.sub,
       route_sequence: 1,
@@ -231,16 +288,42 @@ export async function confirmDeliveryHandover(
   return { status: 'Delivered', parcelId };
 }
 
-export async function listAssignmentsForActor(actor: AuthTokenPayload): Promise<Array<DeliveryAssignment & { parcel?: unknown; customer?: unknown }>> {
+export async function listAssignmentsForActor(
+  actor: AuthTokenPayload
+): Promise<Array<DeliveryAssignment & { parcel?: unknown; customer?: unknown; booking?: unknown; slot?: unknown }>> {
   if (env.storageDriver === 'supabase') {
     const sb = getSupabaseAdmin();
-    let query = sb.from('delivery_assignments').select('*, parcels(*), delivery_personnel!inner(profile_id)').order('created_at', { ascending: false });
+    let query = sb
+      .from('delivery_assignments')
+      .select('*, parcels(*), delivery_bookings(id, status, delivery_instructions, slot_id, delivery_slots(id, slot_date, start_time, end_time, timezone)), delivery_personnel!inner(profile_id)')
+      .order('created_at', { ascending: false });
     if (actor.role === 'delivery_personnel') {
       query = query.eq('delivery_personnel.profile_id', actor.sub);
     }
     const { data, error } = await query;
     if (error) throw new AppError(500, error.message, 'DB_ERROR');
-    return data as DeliveryAssignment[];
+    const rows = (data ?? []) as Array<
+      DeliveryAssignment & {
+        parcels?: { society_id?: string; customer_id?: string };
+        delivery_bookings?: { id: string; status: string; delivery_instructions: string | null; delivery_slots?: DeliverySlot } | null;
+      }
+    >;
+    const scoped =
+      (actor.role === 'hub_manager' || actor.role === 'society_admin') && actor.societyId
+        ? rows.filter((r) => r.parcels?.society_id === actor.societyId)
+        : rows;
+
+    return scoped.map((r) => {
+      const booking = r.delivery_bookings
+        ? {
+            id: r.delivery_bookings.id,
+            status: r.delivery_bookings.status,
+            delivery_instructions: r.delivery_bookings.delivery_instructions,
+          }
+        : undefined;
+      const slot = r.delivery_bookings?.delivery_slots ?? undefined;
+      return { ...r, parcel: r.parcels, booking, slot };
+    });
   }
 
   const personnel = repo.memory.personnel.find((p) => p.profile_id === actor.sub);
@@ -249,15 +332,34 @@ export async function listAssignmentsForActor(actor: AuthTokenPayload): Promise<
       ? repo.memory.assignments.filter((a) => personnel && a.personnel_id === personnel.id)
       : repo.memory.assignments;
 
-  return filtered.map((a) => {
-    const parcel = repo.memory.parcels.find((p) => p.id === a.parcel_id);
-    const customer = parcel ? repo.memory.profiles.find((u) => u.id === parcel.customer_id) : undefined;
-    return {
-      ...a,
-      parcel,
-      customer: customer
-        ? { id: customer.id, full_name: customer.full_name, flat_number: customer.flat_number, phone: customer.phone }
-        : undefined,
-    };
-  });
+  return filtered
+    .map((a) => {
+      const parcel = repo.memory.parcels.find((p) => p.id === a.parcel_id);
+      if ((actor.role === 'hub_manager' || actor.role === 'society_admin') && actor.societyId && parcel?.society_id !== actor.societyId) {
+        return null;
+      }
+      const customer = parcel ? repo.memory.profiles.find((u) => u.id === parcel.customer_id) : undefined;
+      const booking = a.booking_id ? repo.memory.bookings.find((b) => b.id === a.booking_id) : undefined;
+      const slot = booking ? repo.memory.slots.find((s) => s.id === booking.slot_id) : undefined;
+      return {
+        ...a,
+        parcel,
+        customer: customer
+          ? { id: customer.id, full_name: customer.full_name, flat_number: customer.flat_number, phone: customer.phone }
+          : undefined,
+        booking: booking
+          ? { id: booking.id, status: booking.status, delivery_instructions: booking.delivery_instructions }
+          : undefined,
+        slot: slot
+          ? {
+              id: slot.id,
+              slot_date: slot.slot_date,
+              start_time: slot.start_time,
+              end_time: slot.end_time,
+              timezone: slot.timezone,
+            }
+          : undefined,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
 }

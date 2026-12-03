@@ -51,4 +51,9 @@ export const env = {
   rateLimitWindowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000),
   rateLimitMaxRequests: Number(process.env.RATE_LIMIT_MAX_REQUESTS || 300),
   authRateLimitMax: Number(process.env.AUTH_RATE_LIMIT_MAX || 25),
+  bookingRules: {
+    minCancelNoticeMinutes: Math.max(0, Number(process.env.BOOKING_MIN_CANCEL_NOTICE_MINUTES ?? 30)),
+    minRescheduleNoticeMinutes: Math.max(0, Number(process.env.BOOKING_MIN_RESCHEDULE_NOTICE_MINUTES ?? 30)),
+    maxRescheduleAttempts: Math.max(1, Number(process.env.BOOKING_MAX_RESCHEDULE_ATTEMPTS ?? 3)),
+  },
 };

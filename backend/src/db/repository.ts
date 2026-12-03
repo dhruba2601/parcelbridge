@@ -367,7 +367,7 @@ function buildInitialDemoStore(): MemoryStore {
         id: slot1Id,
         hub_id: hub1Id,
         society_id: society1Id,
-        slot_date: today,
+        slot_date: tomorrow,
         start_time: '18:00:00',
         end_time: '20:00:00',
         timezone: 'Asia/Kolkata',
@@ -497,6 +497,43 @@ function buildInitialDemoStore(): MemoryStore {
       : [],
     auditLogs: [],
   };
+}
+
+function getZonedTimestampMs(slotDate: string, timeStr: string, timeZone: string): number {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone }).format(new Date());
+  } catch {
+    throw new AppError(400, `Invalid timezone: ${timeZone}`, 'INVALID_TIMEZONE');
+  }
+
+  const normalizedTime = timeStr.length === 5 ? `${timeStr}:00` : timeStr;
+  const naiveUtc = new Date(`${slotDate}T${normalizedTime}Z`);
+  if (Number.isNaN(naiveUtc.getTime())) {
+    throw new AppError(400, 'Invalid slot date or time', 'INVALID_SLOT_TIME_RANGE');
+  }
+
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(naiveUtc);
+
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const tzAsUtc = Date.UTC(
+    Number(map.year),
+    Number(map.month) - 1,
+    Number(map.day),
+    Number(map.hour === '24' ? '0' : map.hour),
+    Number(map.minute),
+    Number(map.second)
+  );
+  const offsetMs = tzAsUtc - naiveUtc.getTime();
+  return naiveUtc.getTime() - offsetMs;
 }
 
 class Repository {
@@ -745,24 +782,45 @@ class Repository {
     customerId: string;
     slotId: string;
     instructions?: string;
-  }): Promise<{ booking_id: string; slot_id: string; remaining_capacity: number }> {
+    actorId?: string;
+    actorRole?: string;
+  }): Promise<{ booking_id: string; slot_id: string; reschedule_count?: number; remaining_capacity: number }> {
+    const effectiveActorId = params.actorId ?? params.customerId;
     if (env.storageDriver === 'supabase') {
       const { data, error } = await getSupabaseAdmin().rpc('reserve_delivery_slot', {
         p_parcel_id: params.parcelId,
         p_customer_id: params.customerId,
         p_slot_id: params.slotId,
         p_instructions: params.instructions ?? null,
+        p_actor_id: effectiveActorId,
       });
       if (error) {
         if (error.message.includes('SLOT_CAPACITY_FULL')) throw new AppError(409, 'Selected delivery slot is full', 'SLOT_CAPACITY_FULL');
-        if (error.message.includes('FORBIDDEN_PARCEL_ACCESS')) throw new AppError(403, 'You do not own this parcel', 'FORBIDDEN');
+        if (error.message.includes('SLOT_COUNTER_UNDERFLOW')) throw new AppError(409, 'Slot counter invariant violated', 'SLOT_COUNTER_UNDERFLOW');
+        if (
+          error.message.includes('FORBIDDEN_PARCEL_ACCESS') ||
+          error.message.includes('FORBIDDEN_SOCIETY_SCOPE') ||
+          error.message.includes('FORBIDDEN_ACTOR_ROLE') ||
+          error.message.includes('FORBIDDEN_ACTOR_NOT_FOUND')
+        ) {
+          throw new AppError(403, 'You do not have permission for this parcel/society', 'FORBIDDEN');
+        }
+        if (error.message.includes('FORBIDDEN_DIRECT_RPC_CALL')) throw new AppError(403, 'Direct RPC invocation forbidden', 'FORBIDDEN');
         if (error.message.includes('PARCEL_NOT_FOUND')) throw new AppError(404, 'Parcel not found', 'NOT_FOUND');
+        if (error.message.includes('SLOT_NOT_AVAILABLE')) throw new AppError(404, 'Delivery slot not found or inactive', 'SLOT_NOT_AVAILABLE');
+        if (error.message.includes('SLOT_EXPIRED')) throw new AppError(400, 'Selected delivery slot has expired', 'SLOT_EXPIRED');
+        if (error.message.includes('INVALID_TIMEZONE')) throw new AppError(400, 'Invalid slot timezone', 'INVALID_TIMEZONE');
         throw new AppError(400, error.message, 'BOOKING_FAILED');
       }
-      return data as { booking_id: string; slot_id: string; remaining_capacity: number };
+      return data as { booking_id: string; slot_id: string; reschedule_count?: number; remaining_capacity: number };
     }
 
     return slotMutex.runExclusive(() => {
+      const actorProfile = this.store.profiles.find((u) => u.id === effectiveActorId);
+      if (!actorProfile || !actorProfile.is_active) {
+        throw new AppError(403, 'Actor profile not found or inactive', 'FORBIDDEN_ACTOR_NOT_FOUND');
+      }
+
       const parcel = this.store.parcels.find((p) => p.id === params.parcelId);
       if (!parcel) throw new AppError(404, 'Parcel not found', 'NOT_FOUND');
       if (parcel.customer_id !== params.customerId) {
@@ -777,21 +835,40 @@ class Repository {
       if (slot.society_id !== parcel.society_id || slot.hub_id !== parcel.hub_id) {
         throw new AppError(400, 'Delivery slot does not match parcel society or hub', 'SLOT_HUB_MISMATCH');
       }
-      if (slot.booked_count >= slot.max_capacity) {
+      if (slot.end_time <= slot.start_time) {
+        throw new AppError(400, 'Slot end time must be after start time', 'INVALID_SLOT_TIME_RANGE');
+      }
+
+      const slotStartMs = getZonedTimestampMs(slot.slot_date, slot.start_time, slot.timezone);
+      const slotEndMs = getZonedTimestampMs(slot.slot_date, slot.end_time, slot.timezone);
+      if (slotStartMs <= Date.now() || slotEndMs <= Date.now()) {
+        throw new AppError(400, 'Selected delivery slot has already started or expired', 'SLOT_EXPIRED');
+      }
+
+      const existing = this.store.bookings.find((b) => b.parcel_id === parcel.id && b.status === 'confirmed');
+      const sameSlot = existing ? existing.slot_id === slot.id : false;
+
+      if (!sameSlot && slot.booked_count >= slot.max_capacity) {
         throw new AppError(409, 'Delivery slot capacity is full', 'SLOT_CAPACITY_FULL');
       }
 
-      // Release any previous active confirmed booking for this parcel
-      const existing = this.store.bookings.find((b) => b.parcel_id === parcel.id && b.status === 'confirmed');
+      let nextRescheduleCount = 0;
       if (existing) {
-        const oldSlot = this.store.slots.find((s) => s.id === existing.slot_id);
-        if (oldSlot && oldSlot.booked_count > 0) oldSlot.booked_count -= 1;
+        if (!sameSlot) {
+          const oldSlot = this.store.slots.find((s) => s.id === existing.slot_id);
+          if (!oldSlot || oldSlot.booked_count <= 0) {
+            throw new AppError(409, 'Slot counter invariant violated', 'SLOT_COUNTER_UNDERFLOW');
+          }
+          oldSlot.booked_count -= 1;
+        }
         existing.status = 'rescheduled';
-        existing.reschedule_count += 1;
         existing.updated_at = new Date().toISOString();
+        nextRescheduleCount = existing.reschedule_count + 1;
       }
 
-      slot.booked_count += 1;
+      if (!sameSlot) {
+        slot.booked_count += 1;
+      }
       const now = new Date().toISOString();
       const booking: DeliveryBooking = {
         id: uuidv4(),
@@ -800,12 +877,14 @@ class Repository {
         slot_id: slot.id,
         status: 'confirmed',
         delivery_instructions: params.instructions ?? null,
-        reschedule_count: existing ? existing.reschedule_count : 0,
+        reschedule_count: nextRescheduleCount,
         is_demo: parcel.is_demo,
         created_at: now,
         updated_at: now,
       };
       this.store.bookings.unshift(booking);
+
+      const effectiveActorRole = actorProfile.role_code;
 
       const prevStatus = parcel.current_status;
       parcel.current_status = 'Delivery scheduled';
@@ -815,31 +894,39 @@ class Repository {
         parcel_id: parcel.id,
         previous_status: prevStatus,
         new_status: 'Delivery scheduled',
-        actor_id: params.customerId,
-        actor_role: 'customer',
+        actor_id: effectiveActorId,
+        actor_role: effectiveActorRole,
         location: slot.slot_date,
-        notes: `Scheduled for ${slot.slot_date} (${slot.start_time} - ${slot.end_time})`,
+        notes: existing
+          ? `Rescheduled for ${slot.slot_date} (${slot.start_time} - ${slot.end_time})`
+          : `Scheduled for ${slot.slot_date} (${slot.start_time} - ${slot.end_time})`,
         created_at: now,
       });
 
       return {
         booking_id: booking.id,
         slot_id: slot.id,
+        reschedule_count: nextRescheduleCount,
         remaining_capacity: slot.max_capacity - slot.booked_count,
       };
     });
   }
 
-  async cancelBookingAtomic(bookingId: string, actorId: string, isAdmin: boolean): Promise<DeliveryBooking> {
+  async cancelBookingAtomic(bookingId: string, actorId: string): Promise<DeliveryBooking> {
     if (env.storageDriver === 'supabase') {
       const { data, error } = await getSupabaseAdmin().rpc('cancel_delivery_booking', {
         p_booking_id: bookingId,
         p_actor_id: actorId,
-        p_is_admin: isAdmin,
       });
       if (error) {
         if (error.message.includes('BOOKING_NOT_FOUND')) throw new AppError(404, 'Booking not found', 'NOT_FOUND');
-        if (error.message.includes('FORBIDDEN_BOOKING_ACCESS')) throw new AppError(403, 'Forbidden', 'FORBIDDEN');
+        if (error.message.includes('FORBIDDEN_BOOKING_ACCESS') || error.message.includes('FORBIDDEN_ACTOR_NOT_FOUND')) {
+          throw new AppError(403, 'Forbidden', 'FORBIDDEN');
+        }
+        if (error.message.includes('SLOT_COUNTER_UNDERFLOW')) throw new AppError(409, 'Slot counter invariant violated', 'SLOT_COUNTER_UNDERFLOW');
+        if (error.message.includes('PARCEL_NOT_CANCELLABLE')) {
+          throw new AppError(400, 'Booking cannot be cancelled once parcel is out for delivery or delivered', 'PARCEL_NOT_CANCELLABLE');
+        }
         if (error.message.includes('INVALID_BOOKING_STATE')) {
           throw new AppError(400, 'Only confirmed bookings can be cancelled', 'INVALID_BOOKING_STATE');
         }
@@ -851,23 +938,59 @@ class Repository {
     return slotMutex.runExclusive(() => {
       const booking = this.store.bookings.find((b) => b.id === bookingId);
       if (!booking) throw new AppError(404, 'Booking not found', 'NOT_FOUND');
-      if (!isAdmin && booking.customer_id !== actorId) {
+
+      const actorProfile = this.store.profiles.find((u) => u.id === actorId);
+      if (!actorProfile || !actorProfile.is_active) {
+        throw new AppError(403, 'Actor profile not found or inactive', 'FORBIDDEN_ACTOR_NOT_FOUND');
+      }
+      const isPrivileged = ['super_admin', 'society_admin', 'hub_manager'].includes(actorProfile.role_code);
+      if (!isPrivileged && booking.customer_id !== actorId) {
         throw new AppError(403, 'You do not have permission to cancel this booking', 'FORBIDDEN');
       }
       if (booking.status !== 'confirmed') {
         throw new AppError(400, 'Only confirmed bookings can be cancelled', 'INVALID_BOOKING_STATE');
       }
-      booking.status = 'cancelled';
-      booking.updated_at = new Date().toISOString();
-
-      const slot = this.store.slots.find((s) => s.id === booking.slot_id);
-      if (slot && slot.booked_count > 0) slot.booked_count -= 1;
 
       const parcel = this.store.parcels.find((p) => p.id === booking.parcel_id);
-      if (parcel && parcel.current_status === 'Delivery scheduled') {
-        parcel.current_status = 'Stored';
-        parcel.updated_at = new Date().toISOString();
+      if (!parcel || parcel.current_status !== 'Delivery scheduled') {
+        throw new AppError(
+          400,
+          'Booking cannot be cancelled once parcel is out for delivery or delivered',
+          'PARCEL_NOT_CANCELLABLE'
+        );
       }
+
+      const slot = this.store.slots.find((s) => s.id === booking.slot_id);
+      if (!slot || slot.booked_count <= 0) {
+        throw new AppError(409, 'Slot counter invariant violated', 'SLOT_COUNTER_UNDERFLOW');
+      }
+
+      booking.status = 'cancelled';
+      booking.updated_at = new Date().toISOString();
+      slot.booked_count -= 1;
+
+      const eligiblePrior = ['Stored', 'Ready for delivery', 'Delivery attempted'];
+      const priorEvent = this.store.parcelEvents.find(
+        (e) =>
+          e.parcel_id === parcel.id &&
+          e.new_status === 'Delivery scheduled' &&
+          e.previous_status !== null &&
+          eligiblePrior.includes(e.previous_status)
+      );
+      const restoredStatus = priorEvent?.previous_status ?? 'Stored';
+      parcel.current_status = restoredStatus;
+      parcel.updated_at = new Date().toISOString();
+      this.store.parcelEvents.unshift({
+        id: uuidv4(),
+        parcel_id: parcel.id,
+        previous_status: 'Delivery scheduled',
+        new_status: restoredStatus,
+        actor_id: actorId,
+        actor_role: actorProfile.role_code,
+        location: slot.slot_date,
+        notes: 'Delivery booking cancelled; slot capacity released',
+        created_at: new Date().toISOString(),
+      });
       return booking;
     });
   }

@@ -25,6 +25,14 @@ export async function createParcelRecord(
     throw new AppError(404, 'Target customer profile not found', 'CUSTOMER_NOT_FOUND');
   }
 
+  if ((actor.role === 'society_admin' || actor.role === 'hub_manager') && actor.societyId && input.societyId !== actor.societyId) {
+    throw new AppError(403, 'Society/hub staff cannot register parcels for another society', 'FORBIDDEN');
+  }
+
+  if (customer.society_id && customer.society_id !== input.societyId) {
+    throw new AppError(400, 'Target customer belongs to a different society', 'CUSTOMER_SOCIETY_MISMATCH');
+  }
+
   const code = `PB-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
   const status: ParcelStatus = input.initialStatus ?? 'Received at hub';
 

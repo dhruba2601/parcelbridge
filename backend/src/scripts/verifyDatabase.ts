@@ -89,9 +89,8 @@ async function verifySupabaseDatabase() {
   const { error: cancelErr } = await supabase.rpc('cancel_delivery_booking', {
     p_booking_id: nilUuid,
     p_actor_id: nilUuid,
-    p_is_admin: false,
   });
-  if (cancelErr && cancelErr.message.includes('BOOKING_NOT_FOUND')) {
+  if (cancelErr && (cancelErr.message.includes('BOOKING_NOT_FOUND') || cancelErr.message.includes('FORBIDDEN_ACTOR_NOT_FOUND'))) {
     console.log('  [OK] RPC cancel_delivery_booking');
   } else {
     failures.push(`RPC cancel_delivery_booking missing or unexpected response: ${cancelErr?.message ?? 'no error'}`);

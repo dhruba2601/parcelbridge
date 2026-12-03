@@ -43,9 +43,9 @@ adminRouter.get(
   '/dashboard',
   authenticate,
   requireRoles('super_admin', 'society_admin', 'hub_manager'),
-  async (_req, res, next) => {
+  async (req, res, next) => {
     try {
-      const data = await getAdminDashboardMetrics();
+      const data = await getAdminDashboardMetrics(req.user!);
       res.json(data);
     } catch (err) {
       next(err);
@@ -57,10 +57,39 @@ adminRouter.get(
   '/analytics',
   authenticate,
   requireRoles('super_admin', 'society_admin', 'hub_manager'),
-  async (_req, res, next) => {
+  async (req, res, next) => {
     try {
-      const data = await getAdminDashboardMetrics();
+      const data = await getAdminDashboardMetrics(req.user!);
       res.json({ analytics: data.metrics });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+adminRouter.get(
+  '/residents',
+  authenticate,
+  requireRoles('super_admin', 'society_admin', 'hub_manager'),
+  async (req, res, next) => {
+    try {
+      const users = await repo.listProfiles();
+      const societyScope =
+        (req.user!.role === 'society_admin' || req.user!.role === 'hub_manager') && req.user!.societyId
+          ? req.user!.societyId
+          : typeof req.query.societyId === 'string'
+            ? req.query.societyId
+            : undefined;
+      const residents = users
+        .filter((u) => u.role_code === 'customer' && u.is_active && (!societyScope || u.society_id === societyScope))
+        .map((u) => ({
+          id: u.id,
+          full_name: u.full_name,
+          flat_number: u.flat_number,
+          society_id: u.society_id,
+          unit_id: u.unit_id,
+        }));
+      res.json({ residents });
     } catch (err) {
       next(err);
     }

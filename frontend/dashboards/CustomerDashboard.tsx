@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Bell, CalendarClock, HelpCircle, Package, RotateCcw } from 'lucide-react';
+import { Bell, CalendarClock, HelpCircle, Package, RotateCcw, XCircle } from 'lucide-react';
 import { DashboardShell } from '@/components/layout/DashboardShell';
 import { Button, Card, EmptyState, Input } from '@/components/ui/Primitives';
 import { StatusBadge } from '@/components/parcels/StatusBadge';
@@ -14,6 +14,7 @@ interface Parcel {
   internal_parcel_code: string;
   external_tracking_id: string;
   courier_name: string;
+  ecommerce_platform?: string | null;
   description: string;
   storage_location: string | null;
   qr_token: string;
@@ -26,8 +27,18 @@ interface Slot {
   slot_date: string;
   start_time: string;
   end_time: string;
+  timezone?: string;
   max_capacity: number;
   booked_count: number;
+}
+
+interface Booking {
+  id: string;
+  parcel_id: string;
+  slot_id: string;
+  status: string;
+  delivery_instructions: string | null;
+  reschedule_count: number;
 }
 
 interface NotificationItem {
@@ -41,10 +52,15 @@ export default function CustomerDashboardPage() {
   const { user, token } = useAuth();
   const [parcels, setParcels] = useState<Parcel[]>([]);
   const [slots, setSlots] = useState<Slot[]>([]);
+  const [bookings, setBookings] = useState<Booking[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [selectedParcel, setSelectedParcel] = useState<Parcel | null>(null);
   const [selectedSlotId, setSelectedSlotId] = useState('');
   const [instructions, setInstructions] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [cancellingBookingId, setCancellingBookingId] = useState<string | null>(null);
+  const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
 
   // Support ticket state
@@ -57,17 +73,23 @@ export default function CustomerDashboardPage() {
 
   const loadData = useCallback(async () => {
     if (!token) return;
+    setLoading(true);
+    setError('');
     try {
-      const [pRes, sRes, nRes] = await Promise.all([
+      const [pRes, sRes, bRes, nRes] = await Promise.all([
         apiRequest<{ parcels: Parcel[] }>('/parcels', { token }),
         apiRequest<{ slots: Slot[] }>(`/delivery-slots${user?.society_id ? `?societyId=${user.society_id}` : ''}`, { token }),
+        apiRequest<{ bookings: Booking[] }>('/delivery-bookings', { token }),
         apiRequest<{ notifications: NotificationItem[] }>('/customer/notifications', { token }),
       ]);
       setParcels(pRes.parcels);
       setSlots(sRes.slots);
+      setBookings(bRes.bookings);
       setNotifications(nRes.notifications);
-    } catch {
-      // handled silently
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load dashboard data');
+    } finally {
+      setLoading(false);
     }
   }, [token, user?.society_id]);
 
@@ -75,33 +97,77 @@ export default function CustomerDashboardPage() {
     loadData();
   }, [loadData]);
 
-  async function handleBookSlot(e: React.FormEvent) {
+  const activeBookingByParcel = new Map(
+    bookings.filter((b) => b.status === 'confirmed').map((b) => [b.parcel_id, b])
+  );
+  const slotById = new Map(slots.map((s) => [s.id, s]));
+
+  async function handleBookOrRescheduleSlot(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedParcel || !selectedSlotId || !token) return;
+    if (!selectedParcel || !selectedSlotId || !token || submitting) return;
+    setSubmitting(true);
     setFeedback('');
+    setError('');
     try {
-      await apiRequest('/delivery-bookings', {
-        method: 'POST',
-        token,
-        body: JSON.stringify({
-          parcelId: selectedParcel.id,
-          slotId: selectedSlotId,
-          deliveryInstructions: instructions || undefined,
-        }),
-      });
-      setFeedback(`Delivery slot reserved for ${selectedParcel.internal_parcel_code}.`);
+      const existingBooking = activeBookingByParcel.get(selectedParcel.id);
+      if (existingBooking) {
+        await apiRequest(`/delivery-bookings/${existingBooking.id}`, {
+          method: 'PATCH',
+          token,
+          body: JSON.stringify({
+            slotId: selectedSlotId,
+            deliveryInstructions: instructions || undefined,
+          }),
+        });
+        setFeedback(`Delivery slot rescheduled for ${selectedParcel.internal_parcel_code}.`);
+      } else {
+        await apiRequest('/delivery-bookings', {
+          method: 'POST',
+          token,
+          body: JSON.stringify({
+            parcelId: selectedParcel.id,
+            slotId: selectedSlotId,
+            deliveryInstructions: instructions || undefined,
+          }),
+        });
+        setFeedback(`Delivery slot reserved for ${selectedParcel.internal_parcel_code}.`);
+      }
       setSelectedParcel(null);
       setSelectedSlotId('');
       setInstructions('');
       await loadData();
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Failed to reserve slot');
+      setError(err instanceof Error ? err.message : 'Failed to save delivery slot');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCancelBooking(bookingId: string, parcelCode: string) {
+    if (!token || cancellingBookingId) return;
+    setCancellingBookingId(bookingId);
+    setFeedback('');
+    setError('');
+    try {
+      await apiRequest(`/delivery-bookings/${bookingId}`, {
+        method: 'DELETE',
+        token,
+      });
+      setFeedback(`Delivery booking cancelled for ${parcelCode}.`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to cancel booking');
+    } finally {
+      setCancellingBookingId(null);
     }
   }
 
   async function handleReturnSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!token || !returnParcelId) return;
+    if (!token || !returnParcelId || submitting) return;
+    setSubmitting(true);
+    setError('');
+    setFeedback('');
     try {
       await apiRequest('/customer/returns', {
         method: 'POST',
@@ -112,13 +178,18 @@ export default function CustomerDashboardPage() {
       setReturnReason('');
       setReturnParcelId('');
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Return request failed');
+      setError(err instanceof Error ? err.message : 'Return request failed');
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleTicketSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!token) return;
+    if (!token || submitting) return;
+    setSubmitting(true);
+    setError('');
+    setFeedback('');
     try {
       await apiRequest('/customer/support-tickets', {
         method: 'POST',
@@ -129,7 +200,9 @@ export default function CustomerDashboardPage() {
       setTicketSubject('');
       setTicketDesc('');
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Ticket submission failed');
+      setError(err instanceof Error ? err.message : 'Ticket submission failed');
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -138,6 +211,11 @@ export default function CustomerDashboardPage() {
       title="Resident Parcel Dashboard"
       subtitle={`Flat ${user?.flat_number || 'Not set'} • Manage incoming parcels, schedule doorstep slots, and view OTP alerts`}
     >
+      {error && (
+        <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">
+          {error}
+        </div>
+      )}
       {feedback && (
         <div className="mb-6 rounded-lg border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm font-medium text-cyan-900">
           {feedback}
@@ -145,88 +223,138 @@ export default function CustomerDashboardPage() {
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        {/* Parcels List */}
+        {/* Parcels & Bookings List */}
         <div className="lg:col-span-2 space-y-4">
           <h2 className="flex items-center gap-2 text-base font-semibold text-[#0a192f]">
             <Package className="h-4 w-4 text-cyan-600" />
             Your Parcels ({parcels.length})
           </h2>
 
-          {parcels.length === 0 ? (
+          {loading ? (
+            <Card className="p-6 text-sm text-slate-500">Loading your parcels and delivery slots...</Card>
+          ) : parcels.length === 0 ? (
             <EmptyState title="No parcels yet" description="Incoming packages addressed to your flat will appear here automatically." />
           ) : (
-            parcels.map((p) => (
-              <Card key={p.id} className="p-5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-sm font-bold text-[#0a192f]">{p.internal_parcel_code}</span>
-                      <StatusBadge status={p.current_status} />
-                    </div>
-                    <p className="text-sm font-medium text-slate-800">{p.description}</p>
-                    <p className="text-xs text-slate-500">
-                      {p.courier_name} • Tracking: {p.external_tracking_id}
-                      {p.storage_location ? ` • Rack: ${p.storage_location}` : ''}
-                    </p>
-                  </div>
+            parcels.map((p) => {
+              const booking = activeBookingByParcel.get(p.id);
+              const bookedSlot = booking ? slotById.get(booking.slot_id) : undefined;
+              const canSchedule = ['Stored', 'Ready for delivery', 'Delivery attempted', 'Delivery scheduled'].includes(p.current_status);
 
-                  <div className="flex items-center gap-4">
-                    <div className="rounded-lg border border-slate-200 bg-white p-1.5" title="Opaque QR (Zero PII)">
-                      <QRCodeSVG value={p.qr_token} size={56} />
+              return (
+                <Card key={p.id} className="p-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <span className="text-sm font-bold text-[#0a192f]">{p.internal_parcel_code}</span>
+                        <StatusBadge status={p.current_status} />
+                        {booking && (
+                          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                            Booking: {booking.status}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-sm font-medium text-slate-800">{p.description}</p>
+                      <p className="text-xs text-slate-500">
+                        {p.courier_name}
+                        {p.ecommerce_platform ? ` (${p.ecommerce_platform})` : ''} • Tracking: {p.external_tracking_id}
+                        {p.storage_location ? ` • Rack: ${p.storage_location}` : ''}
+                      </p>
+                      {booking && bookedSlot && (
+                        <p className="text-xs font-medium text-cyan-800">
+                          Scheduled Window: {bookedSlot.slot_date} • {bookedSlot.start_time.slice(0, 5)} – {bookedSlot.end_time.slice(0, 5)}
+                          {booking.delivery_instructions ? ` • Note: ${booking.delivery_instructions}` : ''}
+                        </p>
+                      )}
                     </div>
-                    {['Stored', 'Ready for delivery', 'Delivery attempted', 'Delivery scheduled'].includes(p.current_status) && (
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          setSelectedParcel(p);
-                          if (slots[0]) setSelectedSlotId(slots[0].id);
-                        }}
-                      >
-                        <CalendarClock className="h-3.5 w-3.5" />
-                        {p.current_status === 'Delivery scheduled' ? 'Reschedule' : 'Schedule Slot'}
-                      </Button>
-                    )}
+
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <div className="rounded-lg border border-slate-200 bg-white p-1.5" title="Opaque QR (Zero PII)">
+                        <QRCodeSVG value={p.qr_token} size={56} />
+                      </div>
+                      {canSchedule && (
+                        <Button
+                          size="sm"
+                          disabled={submitting}
+                          onClick={() => {
+                            setSelectedParcel(p);
+                            const firstAvailable = slots.find((s) => s.booked_count < s.max_capacity);
+                            setSelectedSlotId(booking?.slot_id || firstAvailable?.id || slots[0]?.id || '');
+                            setInstructions(booking?.delivery_instructions || '');
+                          }}
+                        >
+                          <CalendarClock className="h-3.5 w-3.5" />
+                          {booking ? 'Reschedule' : 'Schedule Slot'}
+                        </Button>
+                      )}
+                      {booking && p.current_status === 'Delivery scheduled' && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={cancellingBookingId === booking.id}
+                          onClick={() => handleCancelBooking(booking.id, p.internal_parcel_code)}
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          {cancellingBookingId === booking.id ? 'Cancelling...' : 'Cancel Booking'}
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </Card>
-            ))
+                </Card>
+              );
+            })
           )}
 
-          {/* Slot Scheduling Modal/Panel */}
+          {/* Slot Scheduling / Rescheduling Panel */}
           {selectedParcel && (
             <Card className="border-cyan-300 bg-cyan-50/40 p-6">
               <h3 className="text-base font-bold text-[#0a192f]">
-                Reserve Delivery Window for {selectedParcel.internal_parcel_code}
+                {activeBookingByParcel.has(selectedParcel.id)
+                  ? `Reschedule Delivery Window for ${selectedParcel.internal_parcel_code}`
+                  : `Reserve Delivery Window for ${selectedParcel.internal_parcel_code}`}
               </h3>
-              <form onSubmit={handleBookSlot} className="mt-4 space-y-4">
-                <div className="space-y-1">
-                  <label className="block text-xs font-semibold uppercase text-slate-600">Available Slots</label>
-                  <select
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                    value={selectedSlotId}
-                    onChange={(e) => setSelectedSlotId(e.target.value)}
-                    required
-                  >
-                    {slots.map((s) => (
-                      <option key={s.id} value={s.id} disabled={s.booked_count >= s.max_capacity}>
-                        {s.slot_date} | {s.start_time.slice(0, 5)} - {s.end_time.slice(0, 5)} ({s.max_capacity - s.booked_count} spots left)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <Input
-                  label="Doorstep Instructions (Optional)"
-                  placeholder="e.g. Ring bell once"
-                  value={instructions}
-                  onChange={(e) => setInstructions(e.target.value)}
-                />
-                <div className="flex gap-3">
-                  <Button type="submit">Confirm Slot</Button>
-                  <Button type="button" variant="outline" onClick={() => setSelectedParcel(null)}>
-                    Cancel
-                  </Button>
-                </div>
-              </form>
+              {slots.length === 0 ? (
+                <p className="mt-3 text-sm text-slate-600">No active delivery slots are currently available for your society.</p>
+              ) : (
+                <form onSubmit={handleBookOrRescheduleSlot} className="mt-4 space-y-4">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold uppercase text-slate-600">Available Two-Hour Slots</label>
+                    <select
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                      value={selectedSlotId}
+                      onChange={(e) => setSelectedSlotId(e.target.value)}
+                      required
+                    >
+                      {slots.map((s) => {
+                        const remaining = Math.max(0, s.max_capacity - s.booked_count);
+                        const isCurrentSlot = activeBookingByParcel.get(selectedParcel.id)?.slot_id === s.id;
+                        return (
+                          <option key={s.id} value={s.id} disabled={remaining === 0 && !isCurrentSlot}>
+                            {s.slot_date} | {s.start_time.slice(0, 5)} - {s.end_time.slice(0, 5)} ({remaining} spots left)
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                  <Input
+                    label="Doorstep Instructions (Optional)"
+                    placeholder="e.g. Ring bell once"
+                    value={instructions}
+                    onChange={(e) => setInstructions(e.target.value)}
+                  />
+                  <div className="flex gap-3">
+                    <Button type="submit" disabled={submitting}>
+                      {submitting
+                        ? 'Saving...'
+                        : activeBookingByParcel.has(selectedParcel.id)
+                          ? 'Update Slot'
+                          : 'Confirm Slot'}
+                    </Button>
+                    <Button type="button" variant="outline" disabled={submitting} onClick={() => setSelectedParcel(null)}>
+                      Close
+                    </Button>
+                  </div>
+                </form>
+              )}
             </Card>
           )}
         </div>
@@ -277,7 +405,7 @@ export default function CustomerDashboardPage() {
                 value={returnReason}
                 onChange={(e) => setReturnReason(e.target.value)}
               />
-              <Button type="submit" size="sm" variant="outline" className="w-full">
+              <Button type="submit" size="sm" variant="outline" className="w-full" disabled={submitting}>
                 Submit Return Request
               </Button>
             </form>
@@ -303,7 +431,7 @@ export default function CustomerDashboardPage() {
                 value={ticketDesc}
                 onChange={(e) => setTicketDesc(e.target.value)}
               />
-              <Button type="submit" size="sm" className="w-full">
+              <Button type="submit" size="sm" className="w-full" disabled={submitting}>
                 Create Support Ticket
               </Button>
             </form>
