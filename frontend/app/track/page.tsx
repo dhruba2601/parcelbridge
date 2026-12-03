@@ -9,13 +9,8 @@ import { StatusBadge } from '@/components/parcels/StatusBadge';
 import { apiRequest } from '@/services/api';
 
 interface TrackingResult {
-  internalParcelCode: string;
-  externalTrackingId: string;
-  courierName: string;
   currentStatus: string;
-  arrivedAt: string | null;
-  deliveredAt: string | null;
-  events: Array<{ newStatus: string; location: string | null; notes: string | null; createdAt: string }>;
+  lastUpdatedAt: string;
 }
 
 export default function TrackPage() {
@@ -66,30 +61,19 @@ export default function TrackPage() {
         {error && <p className="mt-4 text-sm text-rose-600">{error}</p>}
 
         {result && (
-          <Card className="mt-8 p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+          <Card className="mt-8 p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
-                <p className="text-xs font-medium text-slate-500">{result.courierName}</p>
-                <h2 className="text-lg font-bold text-[#0a192f]">{result.internalParcelCode}</h2>
-                <p className="text-xs text-slate-500">External ID: {result.externalTrackingId}</p>
+                <h2 className="text-base font-bold text-[#0a192f]">Current Parcel Status</h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Last updated: {new Date(result.lastUpdatedAt).toLocaleString()}
+                </p>
               </div>
               <StatusBadge status={result.currentStatus} />
             </div>
-
-            <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Audit Timeline</h3>
-              <div className="mt-3 space-y-3">
-                {result.events.map((ev, i) => (
-                  <div key={i} className="flex items-start justify-between border-l-2 border-cyan-500 pl-3 text-sm">
-                    <div>
-                      <p className="font-medium text-slate-900">{ev.newStatus}</p>
-                      {ev.notes && <p className="text-xs text-slate-500">{ev.notes}</p>}
-                    </div>
-                    <span className="text-xs text-slate-400">{new Date(ev.createdAt).toLocaleString()}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <p className="text-xs text-slate-500 border-t border-slate-100 pt-3">
+              For full delivery timeline, hub location, and OTP alerts, please sign in to your resident dashboard.
+            </p>
           </Card>
         )}
       </main>

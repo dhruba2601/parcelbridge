@@ -296,6 +296,10 @@ describe('PARCELBRIDGE Complete 12-Step E2E Workflows', () => {
 
     const trackRes = await request(app).get('/api/v1/parcels/track/E2E-TRK-9003');
     expect(trackRes.status).toBe(200);
-    expect(trackRes.body.tracking.externalTrackingId).toBe('E2E-TRK-9003');
+    expect(Object.keys(trackRes.body.tracking).sort()).toEqual(['currentStatus', 'lastUpdatedAt']);
+    expect(trackRes.body.tracking.currentStatus).toBeTruthy();
+    expect(trackRes.body.tracking.lastUpdatedAt).toBeTruthy();
+    expect(trackRes.body.tracking.courierName).toBeUndefined();
+    expect(trackRes.body.tracking.events).toBeUndefined();
   });
 });

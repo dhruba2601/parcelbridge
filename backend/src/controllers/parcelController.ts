@@ -14,21 +14,10 @@ export async function trackParcelController(req: Request, res: Response, next: N
       res.status(404).json({ error: 'Parcel not found for tracking ID', code: 'NOT_FOUND' });
       return;
     }
-    const events = await repo.listParcelEvents(parcel.id);
     res.json({
       tracking: {
-        internalParcelCode: parcel.internal_parcel_code,
-        externalTrackingId: parcel.external_tracking_id,
-        courierName: parcel.courier_name,
         currentStatus: parcel.current_status,
-        arrivedAt: parcel.arrived_at,
-        deliveredAt: parcel.delivered_at,
-        events: events.map((e) => ({
-          newStatus: e.new_status,
-          location: e.location,
-          notes: e.notes,
-          createdAt: e.created_at,
-        })),
+        lastUpdatedAt: parcel.updated_at,
       },
     });
   } catch (err) {

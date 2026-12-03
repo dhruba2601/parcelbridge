@@ -44,3 +44,14 @@ export const otpRateLimiter = rateLimit({
     code: 'OTP_RATE_LIMIT_EXCEEDED',
   },
 });
+
+export const publicTrackRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: env.nodeEnv === 'test' ? 50 : 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: 'Too many tracking requests, please try again later.',
+    code: 'TRACK_RATE_LIMIT_EXCEEDED',
+  },
+});

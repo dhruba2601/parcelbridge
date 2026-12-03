@@ -8,12 +8,13 @@ import {
   updateParcelStatusController,
 } from '../controllers/parcelController';
 import { authenticate, requireRoles } from '../middleware/auth';
+import { publicTrackRateLimiter } from '../middleware/rateLimiter';
 import { validateBody } from '../middleware/validate';
 import { createParcelSchema, scanQrSchema, statusUpdateSchema } from '../validators/schemas';
 
 export const parcelsRouter = Router();
 
-parcelsRouter.get('/track/:trackingId', trackParcelController);
+parcelsRouter.get('/track/:trackingId', publicTrackRateLimiter, trackParcelController);
 parcelsRouter.get('/', authenticate, listParcelsController);
 parcelsRouter.post(
   '/',
