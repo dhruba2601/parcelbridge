@@ -293,6 +293,7 @@ describe('Phase 1: Dispatch Authorization, Booking Linkage, Admin Intake & Confi
       '202611250003_atomic_scheduling_and_triggers.sql',
       '202611250004_cancel_booking_and_storage.sql',
       '202611250005_integrations_and_idempotency.sql',
+      '202611250007_society_code_uppercase.sql',
     ];
     for (const f of files) {
       const dbSql = fs.readFileSync(path.join(root, 'database/migrations', f), 'utf8').replace(/\r\n/g, '\n').trim();
