@@ -46,7 +46,7 @@ describe('Security: Role Escalation, Tenant Isolation, IDOR, Notification & Driv
         societyCode: wildcardCode,
       });
       expect(wildcardReg.status).toBe(400);
-      expect(wildcardReg.body.code).toBe('INVALID_SOCIETY_CODE');
+      expect(wildcardReg.body.code).toBe('VALIDATION_ERROR');
     }
 
     // Repository stores society codes upper-case and uses exact .eq() matching instead of .ilike()
