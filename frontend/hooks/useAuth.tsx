@@ -1,7 +1,8 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiRequest, UserProfile } from '@/services/api';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import { apiRequest, setUnauthorizedHandler, UserProfile } from '@/services/api';
 
 interface AuthContextValue {
   user: UserProfile | null;
@@ -28,10 +29,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const router = useRouter();
+  const pathname = usePathname();
+  const handlingExpiryRef = useRef(false);
+
+  const handleSessionExpired = useCallback(() => {
+    if (handlingExpiryRef.current) return;
+    handlingExpiryRef.current = true;
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem(TOKEN_KEY);
+    }
+    setToken(null);
+    setUser(null);
+    if (pathname !== '/login') {
+      router.replace('/login?reason=expired');
+    }
+  }, [pathname, router]);
+
+  useEffect(() => {
+    setUnauthorizedHandler(handleSessionExpired);
+    return () => setUnauthorizedHandler(null);
+  }, [handleSessionExpired]);
 
   const fetchMe = useCallback(async (jwt: string) => {
     try {
       const data = await apiRequest<{ user: UserProfile }>('/auth/me', { token: jwt });
+      handlingExpiryRef.current = false;
       setUser(data.user);
       setToken(jwt);
     } catch {
@@ -57,6 +80,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
+    handlingExpiryRef.current = false;
     sessionStorage.setItem(TOKEN_KEY, data.token);
     setToken(data.token);
     setUser(data.user);

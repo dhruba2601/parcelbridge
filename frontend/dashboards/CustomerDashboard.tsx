@@ -48,12 +48,23 @@ interface NotificationItem {
   created_at: string;
 }
 
+interface NotificationDeliveryItem {
+  id: string;
+  event_type: string;
+  channel: string;
+  status: 'SENT' | 'FAILED' | 'PENDING' | 'NOT_CONFIGURED';
+  error_message: string | null;
+  created_at: string;
+}
+
 export default function CustomerDashboardPage() {
   const { user, token } = useAuth();
   const [parcels, setParcels] = useState<Parcel[]>([]);
   const [slots, setSlots] = useState<Slot[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [deliveries, setDeliveries] = useState<NotificationDeliveryItem[]>([]);
+  const [proofUrlInfo, setProofUrlInfo] = useState<{ parcelCode: string; signedUrl: string; expiresAt: string } | null>(null);
   const [selectedParcel, setSelectedParcel] = useState<Parcel | null>(null);
   const [selectedSlotId, setSelectedSlotId] = useState('');
   const [instructions, setInstructions] = useState('');
@@ -76,16 +87,18 @@ export default function CustomerDashboardPage() {
     setLoading(true);
     setError('');
     try {
-      const [pRes, sRes, bRes, nRes] = await Promise.all([
+      const [pRes, sRes, bRes, nRes, dRes] = await Promise.all([
         apiRequest<{ parcels: Parcel[] }>('/parcels', { token }),
         apiRequest<{ slots: Slot[] }>(`/delivery-slots${user?.society_id ? `?societyId=${user.society_id}` : ''}`, { token }),
         apiRequest<{ bookings: Booking[] }>('/delivery-bookings', { token }),
         apiRequest<{ notifications: NotificationItem[] }>('/customer/notifications', { token }),
+        apiRequest<{ deliveries: NotificationDeliveryItem[] }>('/customer/notification-deliveries', { token }).catch(() => ({ deliveries: [] })),
       ]);
       setParcels(pRes.parcels);
       setSlots(sRes.slots);
       setBookings(bRes.bookings);
       setNotifications(nRes.notifications);
+      setDeliveries(dRes.deliveries ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load dashboard data');
     } finally {
@@ -159,6 +172,17 @@ export default function CustomerDashboardPage() {
       setError(err instanceof Error ? err.message : 'Failed to cancel booking');
     } finally {
       setCancellingBookingId(null);
+    }
+  }
+
+  async function handleViewProof(parcelId: string, parcelCode: string) {
+    if (!token || submitting) return;
+    setError('');
+    try {
+      const res = await apiRequest<{ signedUrl: string; expiresAt: string }>(`/delivery/${parcelId}/proof-url`, { token });
+      setProofUrlInfo({ parcelCode, signedUrl: res.signedUrl, expiresAt: res.expiresAt });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No proof of delivery available yet');
     }
   }
 
@@ -297,6 +321,15 @@ export default function CustomerDashboardPage() {
                           {cancellingBookingId === booking.id ? 'Cancelling...' : 'Cancel Booking'}
                         </Button>
                       )}
+                      {p.current_status === 'Delivered' && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleViewProof(p.id, p.internal_parcel_code)}
+                        >
+                          View Proof
+                        </Button>
+                      )}
                     </div>
                   </div>
                 </Card>
@@ -378,7 +411,47 @@ export default function CustomerDashboardPage() {
                 ))
               )}
             </div>
+            {deliveries.length > 0 && (
+              <div className="mt-3 pt-3 border-t border-slate-100 space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase text-slate-500">Channel Delivery Status</p>
+                {deliveries.slice(0, 5).map((d) => (
+                  <div key={d.id} className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-600">{d.event_type} ({d.channel})</span>
+                    <span
+                      className={`font-semibold ${
+                        d.status === 'SENT'
+                          ? 'text-emerald-700'
+                          : d.status === 'FAILED'
+                            ? 'text-red-700'
+                            : 'text-amber-700'
+                      }`}
+                    >
+                      {d.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </Card>
+
+          {proofUrlInfo && (
+            <Card className="p-4 border-emerald-200 bg-emerald-50/50">
+              <p className="text-xs font-semibold text-emerald-900">
+                Proof of Delivery ({proofUrlInfo.parcelCode})
+              </p>
+              <a
+                href={proofUrlInfo.signedUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1 inline-block text-xs font-semibold text-cyan-700 underline"
+              >
+                Open Short-Lived Signed Proof URL
+              </a>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Expires: {new Date(proofUrlInfo.expiresAt).toLocaleTimeString()}
+              </p>
+            </Card>
+          )}
 
           <Card className="p-5">
             <h3 className="flex items-center gap-2 text-sm font-semibold text-[#0a192f]">

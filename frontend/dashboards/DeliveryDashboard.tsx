@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { CalendarClock, CheckCircle2, Truck } from 'lucide-react';
+import { CalendarClock, CheckCircle2, Truck, Upload } from 'lucide-react';
 import { DashboardShell } from '@/components/layout/DashboardShell';
 import { Button, Card, EmptyState, Input } from '@/components/ui/Primitives';
 import { StatusBadge } from '@/components/parcels/StatusBadge';
@@ -42,6 +42,9 @@ export default function DeliveryDashboardPage() {
   const { token } = useAuth();
   const [assignments, setAssignments] = useState<AssignmentItem[]>([]);
   const [otpMap, setOtpMap] = useState<Record<string, string>>({});
+  const [proofFileMap, setProofFileMap] = useState<Record<string, File | null>>({});
+  const [uploadedParcels, setUploadedParcels] = useState<Record<string, string>>({});
+  const [uploadingParcelId, setUploadingParcelId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [submittingParcelId, setSubmittingParcelId] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -87,6 +90,41 @@ export default function DeliveryDashboardPage() {
       setError(err instanceof Error ? err.message : 'OTP verification failed');
     } finally {
       setSubmittingParcelId(null);
+    }
+  }
+
+  async function handleUploadProof(parcelId: string) {
+    if (!token || uploadingParcelId) return;
+    const file = proofFileMap[parcelId];
+    if (!file) {
+      setError('Select an image (JPEG/PNG/WEBP) or PDF file before uploading proof.');
+      return;
+    }
+    setUploadingParcelId(parcelId);
+    setError('');
+    setFeedback('');
+    try {
+      const contentBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read selected file'));
+        reader.readAsDataURL(file);
+      });
+      const res = await apiRequest<{ proof: { storage_path: string } }>(`/delivery/${parcelId}/proof`, {
+        method: 'POST',
+        token,
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type || 'image/jpeg',
+          contentBase64,
+        }),
+      });
+      setUploadedParcels((prev) => ({ ...prev, [parcelId]: res.proof.storage_path }));
+      setFeedback('Proof of delivery uploaded securely.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Proof upload failed');
+    } finally {
+      setUploadingParcelId(null);
     }
   }
 
@@ -166,6 +204,36 @@ export default function DeliveryDashboardPage() {
                   </Button>
                 </div>
               )}
+
+              <div className="pt-2 border-t border-slate-100 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-700">Proof of Delivery (Private Storage)</span>
+                  {uploadedParcels[a.parcel_id] && (
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                      Uploaded
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2 items-center">
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
+                    className="w-full text-xs text-slate-600"
+                    onChange={(e) =>
+                      setProofFileMap((prev) => ({ ...prev, [a.parcel_id]: e.target.files?.[0] ?? null }))
+                    }
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={uploadingParcelId === a.parcel_id}
+                    onClick={() => handleUploadProof(a.parcel_id)}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {uploadingParcelId === a.parcel_id ? 'Uploading...' : 'Upload Proof'}
+                  </Button>
+                </div>
+              </div>
             </Card>
           ))
         )}

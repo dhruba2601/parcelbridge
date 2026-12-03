@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Building2, CalendarPlus, PackagePlus, QrCode, Users, Warehouse } from 'lucide-react';
+import { Bell, Building2, CalendarPlus, PackagePlus, QrCode, RefreshCw, Users, Warehouse } from 'lucide-react';
 import { DashboardShell } from '@/components/layout/DashboardShell';
 import { Button, Card, Input } from '@/components/ui/Primitives';
 import { StatusBadge } from '@/components/parcels/StatusBadge';
@@ -51,11 +51,23 @@ interface SlotItem {
   booked_count: number;
 }
 
+interface NotificationDeliveryItem {
+  id: string;
+  event_type: string;
+  channel: string;
+  status: 'SENT' | 'FAILED' | 'PENDING' | 'NOT_CONFIGURED';
+  attempts: number;
+  error_message: string | null;
+  created_at: string;
+}
+
 export default function AdminDashboardPage() {
   const { user, token } = useAuth();
   const [data, setData] = useState<AdminDashboardData | null>(null);
   const [residents, setResidents] = useState<ResidentOption[]>([]);
   const [slots, setSlots] = useState<SlotItem[]>([]);
+  const [deliveries, setDeliveries] = useState<NotificationDeliveryItem[]>([]);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [qrInput, setQrInput] = useState('');
@@ -83,14 +95,16 @@ export default function AdminDashboardPage() {
     setError('');
     try {
       const societyQuery = user?.society_id ? `?societyId=${user.society_id}` : '';
-      const [dashRes, resRes, slotRes] = await Promise.all([
+      const [dashRes, resRes, slotRes, delivRes] = await Promise.all([
         apiRequest<AdminDashboardData>('/admin/dashboard', { token }),
         apiRequest<{ residents: ResidentOption[] }>('/admin/residents', { token }),
         apiRequest<{ slots: SlotItem[] }>(`/delivery-slots${societyQuery}`, { token }),
+        apiRequest<{ deliveries: NotificationDeliveryItem[] }>('/admin/notification-deliveries', { token }).catch(() => ({ deliveries: [] })),
       ]);
       setData(dashRes);
       setResidents(resRes.residents);
       setSlots(slotRes.slots);
+      setDeliveries(delivRes.deliveries ?? []);
       if (!customerId && resRes.residents[0]) setCustomerId(resRes.residents[0].id);
       if (!hubId && dashRes.hubs[0]) setHubId(dashRes.hubs[0].id);
     } catch (err) {
@@ -221,6 +235,25 @@ export default function AdminDashboardPage() {
       setError(err instanceof Error ? err.message : 'Status update failed');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleRetryNotification(deliveryId: string) {
+    if (!token || retryingId) return;
+    setRetryingId(deliveryId);
+    setError('');
+    setFeedback('');
+    try {
+      const res = await apiRequest<{ delivery: NotificationDeliveryItem }>(`/admin/notification-deliveries/${deliveryId}/retry`, {
+        method: 'POST',
+        token,
+      });
+      setFeedback(`Notification retry completed with status: ${res.delivery.status}`);
+      await loadDashboard();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Notification retry failed');
+    } finally {
+      setRetryingId(null);
     }
   }
 
@@ -513,6 +546,57 @@ export default function AdminDashboardPage() {
               ))}
             </tbody>
           </table>
+        </div>
+      </Card>
+
+      {/* Notification Delivery Status & Failures */}
+      <Card className="mt-8 overflow-hidden">
+        <div className="border-b border-slate-200 px-5 py-4 flex items-center justify-between">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0a192f]">
+            <Bell className="h-4 w-4 text-cyan-600" />
+            Notification Delivery Status & Failures ({deliveries.length})
+          </h2>
+        </div>
+        <div className="p-5">
+          {deliveries.length === 0 ? (
+            <p className="text-xs text-slate-500">No notification deliveries recorded yet.</p>
+          ) : (
+            <div className="space-y-2 text-xs">
+              {deliveries.slice(0, 15).map((d) => (
+                <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2">
+                  <div>
+                    <span className="font-semibold text-slate-800">{d.event_type}</span>{' '}
+                    <span className="text-slate-500">({d.channel} • {d.attempts} attempt{d.attempts === 1 ? '' : 's'})</span>
+                    {d.error_message && <p className="text-[11px] text-red-600">{d.error_message}</p>}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                        d.status === 'SENT'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : d.status === 'FAILED'
+                            ? 'bg-red-50 text-red-700'
+                            : 'bg-amber-50 text-amber-700'
+                      }`}
+                    >
+                      {d.status}
+                    </span>
+                    {(d.status === 'FAILED' || d.status === 'NOT_CONFIGURED') && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={retryingId === d.id}
+                        onClick={() => handleRetryNotification(d.id)}
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        {retryingId === d.id ? 'Retrying...' : 'Retry'}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </Card>
     </DashboardShell>

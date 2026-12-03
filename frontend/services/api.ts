@@ -39,6 +39,12 @@ export class ApiError extends Error {
   }
 }
 
+let onUnauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  onUnauthorizedHandler = handler;
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestInit & { token?: string | null } = {}
@@ -55,6 +61,14 @@ export async function apiRequest<T>(
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (
+      res.status === 401 &&
+      token &&
+      !path.startsWith('/auth/login') &&
+      !path.startsWith('/auth/register')
+    ) {
+      onUnauthorizedHandler?.();
+    }
     throw new ApiError(res.status, data.error || 'Request failed', data.code);
   }
   return data as T;
