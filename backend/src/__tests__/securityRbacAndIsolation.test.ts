@@ -37,6 +37,39 @@ describe('Security: Role Escalation, Tenant Isolation, IDOR, Notification & Driv
     expect(wrongCodeReg.status).toBe(400);
     expect(wrongCodeReg.body.code).toBe('INVALID_SOCIETY_CODE');
 
+    // SQL LIKE wildcard characters are rejected as society join codes
+    for (const wildcardCode of ['%%', '__']) {
+      const wildcardReg = await request(app).post('/api/v1/auth/register').send({
+        email: `wildcard-${wildcardCode === '%%' ? 'pct' : 'und'}@example.com`,
+        password: 'Password123!',
+        fullName: 'Wildcard User',
+        societyCode: wildcardCode,
+      });
+      expect(wildcardReg.status).toBe(400);
+      expect(wildcardReg.body.code).toBe('INVALID_SOCIETY_CODE');
+    }
+
+    // Repository stores society codes upper-case and uses exact .eq() matching instead of .ilike()
+    const createdSoc = await repo.createSociety({
+      name: 'Lowercase Code Society',
+      code: 'low-code-99',
+      address_line1: '10 Test Rd',
+      city: 'Pune',
+      state: 'MH',
+      postal_code: '411001',
+      country: 'IN',
+      timezone: 'Asia/Kolkata',
+      total_units: 50,
+      is_active: true,
+    });
+    expect(createdSoc.code).toBe('LOW-CODE-99');
+    expect(await repo.findSocietyByCode('%%')).toBeUndefined();
+    expect(await repo.findSocietyByCode('__')).toBeUndefined();
+    const repoSource = fs.readFileSync(path.resolve(__dirname, '../db/repository.ts'), 'utf8');
+    const findSocBlock = repoSource.slice(repoSource.indexOf('async findSocietyByCode'), repoSource.indexOf('async createSociety'));
+    expect(findSocBlock).toContain(".eq('code', normalized)");
+    expect(findSocBlock).not.toContain('.ilike(');
+
     // Public societies list returns only id and name (no code field)
     const pubSocieties = await request(app).get('/api/v1/admin/societies/public');
     expect(pubSocieties.status).toBe(200);

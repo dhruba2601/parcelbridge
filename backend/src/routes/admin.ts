@@ -13,7 +13,13 @@ export const adminRouter = Router();
 
 const createSocietySchema = z.object({
   name: z.string().min(2).max(150),
-  code: z.string().min(2).max(30),
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(30)
+    .regex(/^[A-Za-z0-9-]+$/, 'Society code may only contain letters, numbers, and hyphens')
+    .transform((v) => v.toUpperCase()),
   addressLine1: z.string().min(3).max(200),
   city: z.string().min(2).max(80),
   state: z.string().min(2).max(80),

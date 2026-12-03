@@ -634,7 +634,7 @@ class Repository {
       const { data, error } = await getSupabaseAdmin()
         .from('societies')
         .select('*')
-        .ilike('code', normalized)
+        .eq('code', normalized)
         .eq('is_active', true)
         .maybeSingle();
       if (error) throw new AppError(500, error.message, 'DB_ERROR');
@@ -644,7 +644,12 @@ class Repository {
   }
 
   async createSociety(input: Omit<Society, 'id' | 'created_at'>): Promise<Society> {
-    const record: Society = { ...input, id: uuidv4(), created_at: new Date().toISOString() };
+    const record: Society = {
+      ...input,
+      code: input.code.trim().toUpperCase(),
+      id: uuidv4(),
+      created_at: new Date().toISOString(),
+    };
     if (env.storageDriver === 'supabase') {
       const { data, error } = await getSupabaseAdmin().from('societies').insert(record).select('*').single();
       if (error) throw new AppError(400, error.message, 'SOCIETY_CREATE_FAILED');
