@@ -161,7 +161,10 @@ describe('Stage 4: Complete 10-Step End-to-End Platform Verification', () => {
       .send({
         fileName: 'e2e-handover.png',
         mimeType: 'image/png',
-        contentBase64: Buffer.from('png-bytes').toString('base64'),
+        contentBase64: Buffer.concat([
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          Buffer.from('png-bytes'),
+        ]).toString('base64'),
       });
     expect(podRes.status).toBe(201);
 

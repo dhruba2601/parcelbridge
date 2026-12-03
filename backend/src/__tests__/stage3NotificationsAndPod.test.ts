@@ -250,7 +250,9 @@ describe('Stage 3: Modular Notifications & Proof of Delivery (POD)', () => {
       .set('Authorization', `Bearer ${hub1ManagerToken}`)
       .send({ parcelId: parcel.id, personnelId: assignedDriverPersonnelId });
 
-    const validBase64 = Buffer.from('fake-jpeg-bytes').toString('base64');
+    const validBase64 = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('jpeg-payload')]).toString('base64');
+    const validPngBase64 = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('png-payload')]).toString('base64');
+    const fakeTextAsPngBase64 = Buffer.from('plain text masquerading as png').toString('base64');
 
     // 1. Invalid MIME type -> 400
     const badMime = await request(app)
@@ -258,6 +260,21 @@ describe('Stage 3: Modular Notifications & Proof of Delivery (POD)', () => {
       .set('Authorization', `Bearer ${assignedDriverToken}`)
       .send({ fileName: 'note.txt', mimeType: 'text/plain', contentBase64: validBase64 });
     expect(badMime.status).toBe(400);
+
+    // 1b. Text file renamed as .png with image/png -> 400 INVALID_FILE_SIGNATURE
+    const spoofedPng = await request(app)
+      .post(`/api/v1/delivery/${parcel.id}/proof`)
+      .set('Authorization', `Bearer ${assignedDriverToken}`)
+      .send({ fileName: 'evil.png', mimeType: 'image/png', contentBase64: fakeTextAsPngBase64 });
+    expect(spoofedPng.status).toBe(400);
+    expect(spoofedPng.body.code).toBe('INVALID_FILE_SIGNATURE');
+
+    // Real PNG with PNG magic bytes is accepted
+    const realPng = await request(app)
+      .post(`/api/v1/delivery/${parcel.id}/proof`)
+      .set('Authorization', `Bearer ${assignedDriverToken}`)
+      .send({ fileName: 'real.png', mimeType: 'image/png', contentBase64: validPngBase64 });
+    expect(realPng.status).toBe(201);
 
     // 2. Unassigned driver upload -> 403
     const unauthDriver = await request(app)

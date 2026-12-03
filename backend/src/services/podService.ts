@@ -15,6 +15,36 @@ const ALLOWED_MIME_EXT: Record<ParcelProof['mime_type'], string> = {
 
 const MAX_POD_BYTES = 5 * 1024 * 1024; // 5 MB
 
+function matchesMagicBytes(buf: Buffer, mimeType: ParcelProof['mime_type']): boolean {
+  if (mimeType === 'image/jpeg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mimeType === 'image/png') {
+    return (
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  if (mimeType === 'application/pdf') {
+    return buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
+  }
+  return false;
+}
+
 async function assertDriverAssignedOrCompleted(parcelId: string, actor: AuthTokenPayload): Promise<void> {
   if (env.storageDriver === 'supabase') {
     const { data, error } = await getSupabaseAdmin()
@@ -77,6 +107,9 @@ export async function uploadParcelProof(input: {
   const buffer = Buffer.from(cleanBase64, 'base64');
   if (buffer.length === 0 || buffer.length > MAX_POD_BYTES) {
     throw new AppError(400, 'Proof file size must be between 1 byte and 5 MB', 'INVALID_FILE_SIZE');
+  }
+  if (!matchesMagicBytes(buffer, input.mimeType as ParcelProof['mime_type'])) {
+    throw new AppError(400, 'File content signature does not match declared MIME type', 'INVALID_FILE_SIGNATURE');
   }
 
   // Unique, non-guessable storage path matching 0004 RLS format: parcels/<parcel_uuid>/<filename>
