@@ -15,7 +15,7 @@ describe('Delivery Booking Concurrency Control', () => {
     const singleSlot = await repo.createSlot({
       hub_id: hubId,
       society_id: societyId,
-      slot_date: '2026-12-01',
+      slot_date: new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10),
       start_time: '10:00:00',
       end_time: '12:00:00',
       timezone: 'Asia/Kolkata',

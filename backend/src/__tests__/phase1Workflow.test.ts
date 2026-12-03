@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import request from 'supertest';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { v4 as uuidv4 } from 'uuid';
@@ -222,5 +224,81 @@ describe('Phase 1: Dispatch Authorization, Booking Linkage, Admin Intake & Confi
         description: 'Cross society parcel',
       });
     expect(crossReg.status).toBe(403);
+  });
+
+  it('sanitizes /admin/users (no password_hash or auth_user_id) and scopes /admin/hubs for hub_manager', async () => {
+    const usersRes = await request(app)
+      .get('/api/v1/admin/users')
+      .set('Authorization', `Bearer ${society1AdminToken}`);
+    expect(usersRes.status).toBe(200);
+    expect(usersRes.body.users.length).toBeGreaterThan(0);
+    for (const u of usersRes.body.users) {
+      expect(u.password_hash).toBeUndefined();
+      expect(u.auth_user_id).toBeUndefined();
+    }
+
+    const crossHub = await request(app)
+      .post('/api/v1/admin/hubs')
+      .set('Authorization', `Bearer ${hub1ManagerToken}`)
+      .send({
+        societyId: society2Id,
+        name: 'Unauthorized Hub',
+        code: 'HUB-UNAUTH-2',
+      });
+    expect(crossHub.status).toBe(403);
+
+    const ownHub = await request(app)
+      .post('/api/v1/admin/hubs')
+      .set('Authorization', `Bearer ${hub1ManagerToken}`)
+      .send({
+        name: 'Society 1 Annex Hub',
+        code: 'HUB-S1-ANNEX',
+      });
+    expect(ownHub.status).toBe(201);
+    expect(ownHub.body.hub.society_id).toBe(society1Id);
+  });
+
+  it('never persists plaintext OTP in notification messages while keeping OTP verification intact', async () => {
+    const parcel = repo.memory.parcels[0];
+    parcel.current_status = 'Ready for delivery';
+    const dispatchRes = await request(app)
+      .post('/api/v1/delivery/dispatch')
+      .set('Authorization', `Bearer ${hub1ManagerToken}`)
+      .send({ parcelId: parcel.id, personnelId: driver1PersonnelId });
+    expect(dispatchRes.status).toBe(200);
+    const otp = dispatchRes.body.demoOtpPreview as string;
+    expect(otp).toMatch(/^\d{6}$/);
+
+    const otpNotifications = repo.memory.notifications.filter(
+      (n) => n.parcel_id === parcel.id && n.category === 'otp_alert'
+    );
+    expect(otpNotifications.length).toBeGreaterThan(0);
+    for (const n of otpNotifications) {
+      expect(n.message).not.toContain(otp);
+    }
+
+    const confirmRes = await request(app)
+      .post('/api/v1/delivery/confirm')
+      .set('Authorization', `Bearer ${driver1Token}`)
+      .send({ parcelId: parcel.id, otp });
+    expect(confirmRes.status).toBe(200);
+  });
+
+  it('keeps database/migrations, supabase/migrations, and database/schema.sql synchronized', () => {
+    const root = path.resolve(__dirname, '../../..');
+    const schemaSql = fs.readFileSync(path.join(root, 'database/schema.sql'), 'utf8').replace(/\r\n/g, '\n').trim();
+    const files = [
+      '202611250001_initial_schema.sql',
+      '202611250002_rls_policies.sql',
+      '202611250003_atomic_scheduling_and_triggers.sql',
+      '202611250004_cancel_booking_and_storage.sql',
+      '202611250005_integrations_and_idempotency.sql',
+    ];
+    for (const f of files) {
+      const dbSql = fs.readFileSync(path.join(root, 'database/migrations', f), 'utf8').replace(/\r\n/g, '\n').trim();
+      const supaSql = fs.readFileSync(path.join(root, 'supabase/migrations', f), 'utf8').replace(/\r\n/g, '\n').trim();
+      expect(supaSql).toBe(dbSql);
+      expect(schemaSql).toContain(dbSql);
+    }
   });
 });

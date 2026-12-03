@@ -86,23 +86,34 @@ describe('PARCELBRIDGE API Integration, Auth & RBAC Tests', () => {
   });
 
   it('verifies partner webhook HMAC signatures', async () => {
+    const { createPartnerWithCredentials } = await import('../services/integrationService');
+    const { credentials } = await createPartnerWithCredentials({
+      name: 'BlueDart (Test)',
+      code: 'BLUEDART',
+      integrationStatus: 'sandbox',
+    });
+
     const payload = {
       partnerCode: 'BLUEDART',
       externalTrackingId: 'DEMO-AMZ-884120',
       eventType: 'parcel.arrived_at_gate',
       occurredAt: new Date().toISOString(),
     };
+    const raw = JSON.stringify(payload);
     const ts = String(Math.floor(Date.now() / 1000));
-    const sig = `sha256=${signWebhookPayload(ts, JSON.stringify(payload))}`;
+    const sig = `sha256=${signWebhookPayload(ts, raw, credentials.webhookSecret)}`;
 
     const badRes = await request(app).post('/api/v1/webhooks/courier-event').send(payload);
     expect(badRes.status).toBe(401);
 
     const goodRes = await request(app)
       .post('/api/v1/webhooks/courier-event')
+      .set('X-Partner-Code', 'BLUEDART')
       .set('X-ParcelBridge-Timestamp', ts)
       .set('X-ParcelBridge-Signature', sig)
-      .send(payload);
-    expect(goodRes.status).toBe(202);
+      .set('Content-Type', 'application/json')
+      .send(raw);
+    expect(goodRes.status).toBe(200);
+    expect(goodRes.body.processed).toBe(true);
   });
 });

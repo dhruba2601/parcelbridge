@@ -6,6 +6,7 @@ import { EmptyState } from '../components/ui/Primitives';
 import CustomerDashboardPage from '../dashboards/CustomerDashboard';
 import DeliveryDashboardPage from '../dashboards/DeliveryDashboard';
 import AdminDashboardPage from '../dashboards/AdminDashboard';
+import PartnerDashboardPage from '../dashboards/PartnerDashboard';
 
 const mockUseAuth = vi.fn();
 vi.mock('@/hooks/useAuth', () => ({
@@ -127,6 +128,7 @@ describe('PARCELBRIDGE UI Components & Dashboards', () => {
       expect(screen.getByText('PB-101')).toBeInTheDocument();
       expect(screen.getByText(/Scheduled Slot: 2026-12-10 • 10:00 – 12:00/)).toBeInTheDocument();
       expect(screen.getByText(/Assignment: in_progress/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Upload Proof/i })).toBeInTheDocument();
     });
   });
 
@@ -143,6 +145,99 @@ describe('PARCELBRIDGE UI Components & Dashboards', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Network unavailable')).toBeInTheDocument();
+    });
+  });
+
+  it('apiRequest invokes unauthorized handler on 401 for authenticated requests but not /auth/login', async () => {
+    const actualApi = await vi.importActual<typeof import('../services/api')>('../services/api');
+    const handler = vi.fn();
+    actualApi.setUnauthorizedHandler(handler);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: 'Token expired', code: 'UNAUTHORIZED' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    );
+
+    try {
+      await expect(actualApi.apiRequest('/auth/login', { method: 'POST', body: '{}' })).rejects.toThrow('Token expired');
+      expect(handler).not.toHaveBeenCalled();
+
+      await expect(actualApi.apiRequest('/parcels', { token: 'expired-jwt' })).rejects.toThrow('Token expired');
+      expect(handler).toHaveBeenCalledTimes(1);
+    } finally {
+      actualApi.setUnauthorizedHandler(null);
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('PartnerDashboard renders partner config, SIMULATED/MOCK adapters, and integration events', async () => {
+    mockUseAuth.mockReturnValue({
+      token: 'tok-partner',
+      user: { id: 'bp1', full_name: 'Partner User', role_code: 'business_partner', society_id: null, flat_number: null },
+      logout: vi.fn(),
+      loading: false,
+    });
+
+    mockApiRequest.mockImplementation(async (path: string) => {
+      if (path === '/partners/applications') return { applications: [] };
+      if (path === '/integrations/partners') {
+        return {
+          partners: [
+            {
+              id: 'cp1',
+              name: 'Demo Partner',
+              code: 'SIM_P1',
+              integration_status: 'sandbox',
+              api_key_prefix: 'pb_live_1234',
+              allowed_platforms: ['flipkart', 'generic'],
+              allowed_events: ['parcel.intake'],
+              is_active: true,
+              rotated_at: null,
+              revoked_at: null,
+            },
+          ],
+        };
+      }
+      if (path === '/integrations/events') {
+        return {
+          events: [
+            {
+              id: 'ev1',
+              partner_id: 'cp1',
+              idempotency_key: 'idem-001',
+              source_type: 'intake',
+              platform: 'flipkart',
+              event_type: 'parcel.intake',
+              external_tracking_id: 'FK-SIM-101',
+              status: 'processed',
+              attempts: 1,
+              error_message: null,
+              created_at: new Date().toISOString(),
+            },
+          ],
+        };
+      }
+      if (path === '/integrations/platforms') {
+        return {
+          platforms: [
+            { platformCode: 'flipkart', displayName: 'Flipkart (SIMULATED / MOCK)', isSimulated: true, label: 'SIMULATED / MOCK' },
+          ],
+        };
+      }
+      return {};
+    });
+
+    render(<PartnerDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('SIM_P1')).toBeInTheDocument();
+      expect(screen.getByText('Flipkart (SIMULATED / MOCK)')).toBeInTheDocument();
+      expect(screen.getByText(/FK-SIM-101/)).toBeInTheDocument();
+      expect(screen.getByText('processed')).toBeInTheDocument();
     });
   });
 });
