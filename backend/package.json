@@ -14,7 +14,8 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "seed:demo": "tsx src/scripts/seedDemo.ts",
-    "db:verify": "tsx src/scripts/verifyDatabase.ts"
+    "db:verify": "tsx src/scripts/verifyDatabase.ts",
+    "db:check-sync": "tsx src/scripts/checkMigrationSync.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
